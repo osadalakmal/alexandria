@@ -9,7 +9,7 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.osadalakmal.bookend.acsm.AcsmException
 import com.osadalakmal.bookend.acsm.AcsmFulfiller
-import com.osadalakmal.bookend.acsm.UnavailableFulfiller
+import com.osadalakmal.bookend.acsm.LibgourouFulfiller
 import com.osadalakmal.bookend.transfer.LocalSendClient
 import com.osadalakmal.bookend.transfer.LocalSendDevice
 import kotlinx.coroutines.Dispatchers
@@ -27,17 +27,23 @@ data class UiState(
     val selected: LocalSendDevice? = null,
     val scanning: Boolean = false,
     val busy: Boolean = false,
+    val needsAdobeSignIn: Boolean = false,
     val status: String = "Open an ACSM file, or pick an EPUB to test the transfer.",
 )
 
 class BookendViewModel(app: Application) : AndroidViewModel(app) {
     private val prefs = app.getSharedPreferences("bookend", Context.MODE_PRIVATE)
     private val client = LocalSendClient()
-    // Swap for the libgourou-backed implementation once it exists.
-    private val fulfiller: AcsmFulfiller = UnavailableFulfiller()
+    private val fulfiller: AcsmFulfiller = LibgourouFulfiller(app)
 
     private val _state = MutableStateFlow(UiState(selected = loadSavedDevice()))
     val state: StateFlow<UiState> = _state.asStateFlow()
+
+    fun signInToAdobe(adobeId: String, password: String) = run {
+        fulfiller.activate(adobeId, password)
+        _state.update { it.copy(needsAdobeSignIn = false) }
+        setStatus("Signed in. Open the ACSM file again.")
+    }
 
     fun scan() {
         val ip = localIpv4() ?: return setStatus("Connect to Wi-Fi first.")
@@ -86,9 +92,13 @@ class BookendViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             try {
                 block()
+            } catch (e: AcsmException.NotActivated) {
+                _state.update { it.copy(needsAdobeSignIn = true) }
+                setStatus(e.message ?: "Sign in with your Adobe ID first.")
             } catch (e: AcsmException) {
                 setStatus(e.message ?: "Download failed.")
-            } catch (e: Exception) {
+            } catch (e: Throwable) {
+                // Catches UnsatisfiedLinkError too: the native ACSM library is new and unverified.
                 setStatus(e.message ?: "Something went wrong.")
             } finally {
                 _state.update { it.copy(busy = false) }
