@@ -18,7 +18,10 @@ class AdeptClientTest {
     @Test
     fun sha1MatchesKnownVector() {
         val digest = AdeptClient.digest("SHA1", "abc".toByteArray())
-        assertEquals("a9993e364706816aba3e25717850c26c9cd0d89", digest.joinToString("") { "%02x".format(it) })
+        assertEquals(
+            "a9993e364706816aba3e25717850c26c9cd0d89",
+            digest.joinToString("") { "%02x".format(it.toInt() and 0xFF) },
+        )
     }
 
     @Test
