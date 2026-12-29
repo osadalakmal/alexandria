@@ -4,6 +4,7 @@
 #include <cstring>
 #include <libgourou_common.h>
 #include <map>
+#include <unistd.h>
 #include <vector>
 
 namespace {
@@ -60,11 +61,6 @@ std::vector<unsigned char> fromJByteArray(JNIEnv* env, jbyteArray arr) {
     if (len) env->GetByteArrayRegion(arr, 0, len, (jbyte*) out.data());
     env->DeleteLocalRef(arr);
     return out;
-}
-
-std::string jbyteArrayToString(JNIEnv* env, jbyteArray arr) {
-    std::vector<unsigned char> bytes = fromJByteArray(env, arr);
-    return {bytes.begin(), bytes.end()};
 }
 
 jstring toJString(JNIEnv* env, const std::string& s) {
@@ -135,11 +131,11 @@ std::string AndroidDRMClient::sendHTTPRequest(const std::string& URL, const std:
                                                const std::string& contentType,
                                                std::map<std::string, std::string>* responseHeaders,
                                                int fd, bool resume) {
-    jmethodID m = staticMethod(env_, "httpRequest", "(Ljava/lang/String;[BLjava/lang/String;IZ)[B");
+    jmethodID m = staticMethod(env_, "httpRequest", "(Ljava/lang/String;[BLjava/lang/String;Z)[B");
     jbyteArray postData = POSTData.empty() ? nullptr : toJByteArray(env_, POSTData);
     jstring ct = contentType.empty() ? nullptr : toJString(env_, contentType);
     auto result = (jbyteArray) env_->CallStaticObjectMethod(
-        clientClass(env_), m, toJString(env_, URL), postData, ct, (jint) fd, (jboolean) resume);
+        clientClass(env_), m, toJString(env_, URL), postData, ct, (jboolean) resume);
     checkException(env_);
 
     if (responseHeaders) {
@@ -154,7 +150,20 @@ std::string AndroidDRMClient::sendHTTPRequest(const std::string& URL, const std:
         }
     }
 
-    return jbyteArrayToString(env_, result);
+    std::vector<unsigned char> bytes = fromJByteArray(env_, result);
+    if (fd != 0) {
+        // libgourou opened (and lseek'd, if resuming) fd itself and closes it after this
+        // returns; we just write into it with plain POSIX write(), portable to Android and
+        // desktop Linux alike, rather than bridging the raw fd through JNI.
+        size_t written = 0;
+        while (written < bytes.size()) {
+            ssize_t n = write(fd, bytes.data() + written, bytes.size() - written);
+            if (n <= 0) EXCEPTION(gourou::CLIENT_GENERIC_EXCEPTION, "write() to fd failed");
+            written += (size_t) n;
+        }
+        return {};
+    }
+    return {bytes.begin(), bytes.end()};
 }
 
 void AndroidDRMClient::RSAPrivateEncrypt(const unsigned char* RSAKey, unsigned int RSAKeyLength,

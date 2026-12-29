@@ -30,6 +30,9 @@ jobs:
 
       - uses: gradle/actions/setup-gradle@v4
 
+      - name: Shared module tests
+        run: ./gradlew :shared:test --stacktrace
+
       - name: Unit tests
         run: ./gradlew testDebugUnitTest --stacktrace
 
@@ -45,6 +48,12 @@ jobs:
           name: bookend-debug-apk
           path: app/build/outputs/apk/debug/app-debug.apk
 
+      - name: Build desktop native library
+        run: ./gradlew :desktop:buildNativeLib --stacktrace
+
+      - name: Compile desktop app
+        run: ./gradlew :desktop:compileKotlin --stacktrace
+
       - name: Upload reports
         if: failure()
         uses: actions/upload-artifact@v4
@@ -53,3 +62,5 @@ jobs:
           path: |
             app/build/reports/
             app/build/test-results/
+            shared/build/reports/
+            shared/build/test-results/

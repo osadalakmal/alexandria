@@ -5,9 +5,11 @@
 #include <drmprocessorclient.h>
 
 // Implements libgourou's DRMProcessorClient by calling back into
-// com.osadalakmal.bookend.acsm.AdeptClient (see AdeptClient.kt), which does the actual
-// digest/random/HTTP/RSA/AES/zip work with Android's own javax.crypto, java.security,
-// OkHttp and java.util.zip. No OpenSSL, libcurl or zlib is vendored.
+// com.osadalakmal.bookend.acsm.AdeptClient (see AdeptClient.kt, in :shared), which does the
+// actual digest/random/HTTP/RSA/AES/zip work with plain-JVM javax.crypto, java.security,
+// OkHttp and java.util.zip. No OpenSSL, libcurl or zlib is vendored. This file has nothing
+// Android-specific in it (despite the name) and is compiled as-is for the desktop build too
+// (see desktop/build.gradle.kts), just against a different JNI toolchain.
 class AndroidDRMClient : public gourou::DRMProcessorClient {
 public:
     // Must be called before any libgourou call made on this thread, and cleared after.

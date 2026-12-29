@@ -14,3 +14,5 @@ dependencyResolutionManagement {
 }
 rootProject.name = "bookend"
 include(":app")
+include(":shared")
+include(":desktop")

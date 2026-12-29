@@ -1,6 +1,5 @@
 package com.osadalakmal.bookend.acsm
 
-import android.content.Context
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -11,9 +10,13 @@ import java.util.zip.ZipFile
  * app/src/main/cpp/third_party/libgourou). EPUB only: PDF tickets are refused by the
  * native side. Device activation is anonymous unless [activate] is called with a real
  * Adobe ID first (some distributors require one; many don't).
+ *
+ * [adeptDir] holds device.xml, devicesalt and activation.xml; it is created if missing.
+ * Each platform picks its own app-private location (Android's filesDir, or a dotfile
+ * under the user's home directory on desktop).
  */
-class LibgourouFulfiller(context: Context) : AcsmFulfiller {
-    private val adeptDir = File(context.filesDir, "adept").apply { mkdirs() }
+class LibgourouFulfiller(dir: File) : AcsmFulfiller {
+    private val adeptDir = dir.apply { mkdirs() }
     private val handle: Long by lazy { NativeAdept.createProcessor(adeptDir.path) }
 
     override val isActivated: Boolean

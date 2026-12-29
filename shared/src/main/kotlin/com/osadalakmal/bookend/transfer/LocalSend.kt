@@ -30,6 +30,8 @@ data class LocalSendDevice(val alias: String, val host: String, val port: Int)
  */
 class LocalSendClient(
     private val ownAlias: String = "Bookend",
+    private val ownDeviceModel: String = "Bookend",
+    private val ownDeviceType: String = "desktop",
     private val ownFingerprint: String = UUID.randomUUID().toString(),
 ) {
     private val trustAll = object : X509TrustManager {
@@ -79,8 +81,8 @@ class LocalSendClient(
             .put("info", JSONObject()
                 .put("alias", ownAlias)
                 .put("version", "2.0")
-                .put("deviceModel", "Android")
-                .put("deviceType", "mobile")
+                .put("deviceModel", ownDeviceModel)
+                .put("deviceType", ownDeviceType)
                 .put("fingerprint", ownFingerprint)
                 .put("port", PORT)
                 .put("protocol", "https")

@@ -32,9 +32,10 @@ import java.util.concurrent.TimeUnit
 /**
  * Implements the platform-specific half of libgourou's DRMProcessorClient (see
  * android_client.cpp, which calls these methods via JNI): digest, random, HTTP, RSA, AES
- * and zip primitives, using Android's own crypto and java.util.zip instead of vendoring
- * OpenSSL, libcurl or zlib. All methods are called from the native side on whichever
- * thread made the original NativeAdept call; there is no concurrent use in this app.
+ * and zip primitives, using plain JVM crypto (javax.crypto/java.security) and java.util.zip
+ * instead of vendoring OpenSSL, libcurl or zlib. Works unchanged on Android and desktop JVM.
+ * All methods are called from the native side on whichever thread made the original
+ * NativeAdept call; there is no concurrent use in this app.
  */
 object AdeptClient {
     private val http = OkHttpClient.Builder()
@@ -74,9 +75,13 @@ object AdeptClient {
     @JvmStatic
     fun randomBytes(length: Int): ByteArray = ByteArray(length).also { SecureRandom().nextBytes(it) }
 
-    /** Performs the request; if [fd] is non-zero, streams the body there and returns an empty array. */
+    /**
+     * Performs the request and returns the full response body. Writing to a file descriptor
+     * (for streaming large downloads without buffering) is handled natively via POSIX write()
+     * instead of here, so this stays plain-JVM and works on both Android and desktop.
+     */
     @JvmStatic
-    fun httpRequest(url: String, postData: ByteArray?, contentType: String?, fd: Int, resume: Boolean): ByteArray {
+    fun httpRequest(url: String, postData: ByteArray?, contentType: String?, resume: Boolean): ByteArray {
         val builder = Request.Builder().url(url)
         if (postData != null) {
             builder.post(postData.toRequestBody((contentType ?: "application/octet-stream").toMediaTypeOrNull()))
@@ -84,16 +89,7 @@ object AdeptClient {
         http.newCall(builder.build()).execute().use { response ->
             if (!response.isSuccessful) throw java.io.IOException("HTTP ${response.code} for $url")
             lastContentType = response.header("Content-Type")
-            val body = response.body ?: return ByteArray(0)
-            if (fd == 0) return body.bytes()
-            // fd was opened (and lseek'd, if resuming) by the native side; dup it rather than
-            // taking ownership, since libgourou closes its own fd itself after this returns.
-            android.os.ParcelFileDescriptor.fromFd(fd).use { pfd ->
-                android.os.ParcelFileDescriptor.AutoCloseOutputStream(pfd).use { out ->
-                    body.byteStream().copyTo(out)
-                }
-            }
-            return ByteArray(0)
+            return response.body?.bytes() ?: ByteArray(0)
         }
     }
 
