@@ -1,0 +1,39 @@
+#!/bin/bash
+# crosstool-ng's own ./configure hard-requires `makeinfo` to merely *exist* on PATH (fails
+# with "missing required tool: makeinfo" if it's absent entirely -- confirmed directly), but
+# glibc's bundled (old) manual source is genuinely incompatible with a modern makeinfo and
+# fails late in the real toolchain build -- also confirmed directly: ~22 minutes in, failing
+# to install libc.info, well past binutils/gcc/most of glibc. This is a known crosstool-ng/
+# glibc-manual compatibility issue, not specific to our setup.
+#
+# Neither crosstool-ng's own docs nor glibc's manual matter here -- only the resulting
+# cross-compiler does -- so always succeed without doing real work, writing an empty
+# placeholder for whatever output file was requested so a later `make` step that expects
+# the file to exist doesn't fail on it being missing instead.
+set -e
+
+out=""
+prev=""
+for a in "$@"; do
+  case "$prev" in
+    -o|--output) out="$a" ;;
+  esac
+  case "$a" in
+    --output=*) out="${a#--output=}" ;;
+  esac
+  prev="$a"
+done
+
+if [ -z "$out" ]; then
+  # No explicit output given: makeinfo derives one from the first non-option argument.
+  for a in "$@"; do
+    case "$a" in
+      -*) continue ;;
+      *) out="${a%.texi}"; out="${out%.texinfo}.info" ;;
+    esac
+    break
+  done
+fi
+
+[ -n "$out" ] && : > "$out"
+exit 0
