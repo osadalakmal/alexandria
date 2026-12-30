@@ -10,57 +10,42 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  build:
+  build-native:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
         with:
           submodules: recursive
 
-      - uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: 17
-
-      - name: Install NDK and CMake
+      - name: Cross-compile libbookend_adept.so for Kobo
         run: |
-          echo "y" | ${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager --install \
-            "ndk;27.0.12077973" "cmake;3.22.1"
+          docker run --rm -v "$PWD:/home/kox/build" ghcr.io/koreader/koxtoolchain:kobo-latest \
+            bash -c '
+              set -e
+              source /home/kox/koxtoolchain/refs/x-compile.sh kobo env
+              export CC=arm-kobo-linux-gnueabihf-gcc
+              export CXX=arm-kobo-linux-gnueabihf-g++
+              cd /home/kox/build
+              ./build/build-kobo.sh
+            '
 
-      - uses: gradle/actions/setup-gradle@v4
-
-      - name: Shared module tests
-        run: ./gradlew :shared:test --stacktrace
-
-      - name: Unit tests
-        run: ./gradlew testDebugUnitTest --stacktrace
-
-      - name: Lint
-        run: ./gradlew lintDebug --stacktrace
-
-      - name: Build debug APK
-        run: ./gradlew assembleDebug --stacktrace
-
-      - name: Upload APK
+      - name: Upload native library
         uses: actions/upload-artifact@v4
         with:
-          name: bookend-debug-apk
-          path: app/build/outputs/apk/debug/app-debug.apk
+          name: libbookend_adept.so
+          path: native/build/libbookend_adept.so
 
-      - name: Build desktop native library
-        run: ./gradlew :desktop:buildNativeLib --stacktrace
+  lint-lua:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
 
-      - name: Compile desktop app
-        run: ./gradlew :desktop:compileKotlin --stacktrace
+      - name: Install luajit
+        run: sudo apt-get update && sudo apt-get install -y luajit
 
-      - name: Upload reports
-        if: failure()
-        uses: actions/upload-artifact@v4
-        with:
-          name: reports
-          path: |
-            app/build/reports/
-            app/build/test-results/
-            shared/build/reports/
-            shared/build/test-results/
+      - name: Syntax-check the plugin
+        run: |
+          luajit -b koplugin/bookend.koplugin/main.lua /dev/null
+          luajit -b koplugin/bookend.koplugin/_meta.lua /dev/null

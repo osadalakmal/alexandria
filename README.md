@@ -1,110 +1,120 @@
 # Bookend
 
-Takes an Adobe ACSM download ticket, fetches the book, and sends it over Wi-Fi to a Kobo running
-KOReader, with nothing to tap on the Kobo. The primary target is the **Linux desktop app**
-(`:desktop`), for a laptop running Linux; there's also an Android app (`:app`) from an earlier
-iteration, before the actual target device turned out to run Linux, not Android. Both share the
-same ACSM-fulfilment and LocalSend logic (`:shared`) and only duplicate their small UI layer.
+A KOReader plugin for Kobo e-readers. Fulfils an Adobe ACSM download ticket entirely on-device
+and opens the resulting EPUB — no phone, laptop or separate app needed to get the actual book
+onto the Kobo. (Earlier iterations of this project built a separate Android app and a Linux
+desktop app that fetched the book and pushed it over Wi-Fi via LocalSend; both were abandoned in
+favour of this, once it became clear KOReader's own Lua/FFI plugin system could do the whole job
+on the device itself. See git history on this branch if any of that old code is useful later.)
 
 Scope: DRM-free books, EPUB only. An ACSM file is a download ticket for Adobe Content Server:
 even a book that isn't DRM-locked still needs the ADEPT activation/fulfilment handshake to
-download it. The app does that handshake (via libgourou, see below), then checks the result and
-refuses to send anything still copy-protected, or any PDF ticket.
+download it. The plugin does that handshake (via libgourou, see below), then checks the result
+and refuses to keep anything still copy-protected, or any PDF ticket.
 
-## Project layout
+## How it fits together
 
-- `:shared` — plain Kotlin/JVM: ACSM fulfilment (`acsm/`), the LocalSend v2 sender
-  (`transfer/`), and `BookendCore`, which orchestrates scan → fulfil → send behind a
-  `StateFlow<UiState>`, independent of any UI toolkit or how the host obtains files.
-- `:app` — the Android app: Compose UI, ACSM share/open intent handlers, a thin
-  `BookendViewModel` wrapping `BookendCore`.
-- `:desktop` — the Linux desktop app: Compose Multiplatform (desktop) UI, a thin
-  `DesktopBookendViewModel` wrapping the same `BookendCore`, `java.awt.FileDialog` for picking
-  files instead of Android's content-Uri pickers.
-- `app/src/main/cpp` — the native JNI bridge into libgourou (see below). Compiled two ways:
-  via CMake/NDK for Android, and directly with `g++` (no CMake) for desktop — same C++ source
-  either way, see `desktop/build.gradle.kts`'s `buildNativeLib` task.
+- **`koplugin/bookend.koplugin`** — the actual KOReader plugin (Lua). Registers `.acsm` with
+  KOReader's `DocumentRegistry` so the file shows up and is tappable in the file manager, loads
+  `libbookend_adept.so` via LuaJIT FFI, and bridges that library's HTTP requests to KOReader's
+  own `luasocket`/`luasec` HTTPS stack (see below for why).
+- **`native/`** — the C/C++ side, built into one `libbookend_adept.so`:
+  - `third_party/libgourou` (git submodule, LGPLv3) — the real ADEPT protocol implementation.
+    Its own `utils/drmprocessorclientimpl.cpp` — libgourou's *reference* `DRMProcessorClient`,
+    normally skipped by embedders because it pulls in OpenSSL + libcurl + libzip — is reused
+    here almost unmodified (see `koreader_client.h`/`.cpp`): the Kobo target doesn't have a
+    libcurl to link against, so the one thing patched is `sendHTTPRequest`, redirected to a
+    callback the Lua plugin registers. Digest, RSA, AES, RC4 and zip handling are all the
+    *original, unmodified* reference-client code — not reimplemented, unlike the abandoned
+    Android/desktop builds, which had to reimplement all of that against Kotlin/JVM crypto
+    because neither Android nor a desktop JVM gave them a C library to link against directly.
+  - `third_party/pugixml` (submodule, MIT) and `third_party/uPDFParser` (submodule, LGPLv3) —
+    libgourou's own dependencies (the latter only to satisfy a compile-time `#include`; this
+    plugin refuses PDF tickets before ever calling `download()` on one).
+  - `adept_shim.{h,cpp}` — the small C API the Lua plugin actually calls (create/sign-in/
+    activate/fulfil/destroy), plus the "is this EPUB still protected" check (via libzip,
+    inspecting `META-INF/encryption.xml`) after a successful download.
+- **`build/build-kobo.sh`** — cross-compiles zlib, OpenSSL and libzip (none of which
+  `koreader-base` vendors for the Kobo target) and then `native/`, all via the
+  [koxtoolchain](https://github.com/NiLuJe/koxtoolchain) cross-compiler. See `.github/workflows/ci.yml`
+  for the exact Docker invocation.
 
 ## Status
 
 | Piece | State |
 |---|---|
-| `:shared` — ACSM fulfilment via libgourou (native, JNI) | **Written, not yet run against a real ACSM file.** See below |
-| `:shared` — LocalSend v2 sender (scan, prepare-upload, upload) | Written, not yet tested against a Kobo |
-| `:desktop` — Compose UI, native build task | Written, not yet run (no display in the environment that wrote it) |
-| `:app` — Android Compose UI, ACSM share/open handlers | Written, builds and passes CI; not the current target device |
+| `native/` — ADEPT fulfilment via libgourou's own reference client | **Written, not yet run on a real device or against a real ACSM file.** See below |
+| `build/build-kobo.sh` — cross-compile for Kobo | Written; **CI cross-compiles it for real**, so it's at least known to build |
+| `koplugin/bookend.koplugin` — the Lua plugin itself | Written; syntax-checked in CI, **never loaded inside real KOReader** |
 
-"Send an EPUB (test)" in both apps skips the ACSM step, so the transfer can be tested on its own.
+## What's confirmed vs. guessed
 
-## ACSM fulfilment via libgourou
+This was written without a Kobo, without KOReader's source checked out, and without a working
+cross-compiler locally — everything below was checked against real upstream source or real CI
+runs, but "compiles" and "actually works on a Kobo" are different claims. Being specific about
+which parts rest on which kind of evidence:
 
-`app/src/main/cpp` vendors three small LGPLv3 libraries as git submodules and builds them with
-CMake/NDK: [libgourou](https://github.com/SamuelMarks/libgourou) (the ADEPT protocol itself),
-[pugixml](https://github.com/zeux/pugixml) (its XML dependency, MIT), and
-[uPDFParser](https://forge.soutade.fr/soutade/uPDFParser) (needed to compile libgourou's PDF
-branch, even though this app never takes it — PDF tickets are refused before `download()` is
-called). Clone with `git clone --recurse-submodules`, or run `git submodule update --init` in an
-existing checkout.
+**Checked against real, current KOReader source** (via `archiveviewer.koplugin` and
+`hello.koplugin`, both in the main `koreader/koreader` repo): the `WidgetContainer:extend{...}`
+plugin shape, `init()` calling `self.ui.menu:registerToMainMenu(self)`, `addToMainMenu`,
+`DocumentRegistry:addAuxProvider{...}`, `isFileTypeSupported`/`util.getFileNameSuffix`, and
+`self.ui:onRefresh()`.
 
-None of libgourou's own crypto/network/zip dependencies (OpenSSL, libcurl, zlib) are vendored.
-Its `DRMProcessorClient` interface is a pluggable strategy for exactly those operations, so
-`android_client.cpp`/`AdeptClient.kt` (in `:shared`) implement it by calling back into plain-JVM
-`javax.crypto`, `java.security`, OkHttp and `java.util.zip` — the same code path on Android and
-desktop. All the actual ADEPT protocol logic (signing, nonces, XML envelopes) stays inside the
-real, unmodified libgourou, not reimplemented here. The one piece that differs by platform
-(writing a large download straight to a file descriptor instead of buffering it) is handled in
-C++ with plain POSIX `write()`, which is identical on Android and desktop Linux — so neither
-`AdeptClient.kt` nor the JNI bridge needs any platform-specific branch at all. Because libgourou
-is LGPLv3, this app only *links* it (dynamically, via JNI); if Bookend is ever distributed, check
-that linking stays dynamic and that the submodule's source stays available, to keep that
-compliant.
-
-Device activation defaults to anonymous (no real Adobe ID). If a distributor's server demands a
-real sign-in, the app's "Sign in" fields call `signIn()`/`activateDevice()` with those
-credentials instead.
-
-**Unverified**: none of this has been run against a real ACSM file or Adobe server. The desktop
-native build (`g++` directly, no CMake) and the Android native build (CMake/NDK) both compile
-the same C++ sources in CI, which is real evidence they at least compile for both targets — but
-not that the handshake with Adobe's servers actually works. The most likely first real snag is
-the RSA key and PKCS12 byte formats `AdeptClient.kt` produces not matching exactly what
-libgourou's C++ side expects (see its `extractRSAPublicKey`/`extractRSAPrivateKey` docs in
-`drmprocessorclient.h` — `AdeptClient` assumes "big number" means fixed-length big-endian bytes).
-`AdeptClientTest.kt` covers the pure-JVM crypto/zip pieces in isolation; the actual ADEPT
-handshake can only be checked end-to-end, with a real ACSM file.
+**Not confirmed, and the most likely first real snags**:
+- Whether a plain `DocumentRegistry:addProvider("acsm", ...)` (as opposed to only the aux
+  provider used for "Open with") is really needed, or sufficient, to make `.acsm` files show up
+  in the file manager's list at all — `file_chooser`'s filter checks `DocumentRegistry:hasProvider`,
+  and the one real example of an aux-only provider (`archiveviewer.koplugin`) handles extensions
+  (`epub`, `zip`) that already have some other provider, so it doesn't prove aux-only
+  registration is enough for an extension with no provider at all.
+- Whether `provider.new()` returning `nil` (this plugin never produces a real `Document`, since
+  an ACSM ticket isn't one) is handled gracefully by KOReader's open flow, or shows a confusing
+  "could not open" message on top of this plugin's own status message.
+- The RSA/PKCS12 byte formats, digest names, etc. are **not** a concern here the way they were
+  on Android/desktop — this reuses libgourou's actual reference client against real OpenSSL, not
+  a reimplementation — so this specific risk class from the earlier builds doesn't apply anymore.
+- Whether `require("socket.http")` / `require("ssl.https")` are the right require paths inside
+  KOReader's own module namespace (fairly likely, since `koreader-base` vendors upstream
+  `luasocket`/`luasec` under their normal module names, but unverified).
+- The cross-compile itself (OpenSSL's `Configure linux-generic32`, libzip's CMake invocation,
+  the exact `koxtoolchain` environment-activation command) — CI either confirms or refutes this
+  on every push; treat a red `build-native` run as expected iteration, not a surprise.
 
 ## Build
 
-**Desktop**: needs a JDK 17+ and `g++` (no CMake, no NDK). `./gradlew :desktop:run` compiles the
-native library and launches the app. `./gradlew :desktop:packageDeb` (or `packageAppImage`,
-`packageDistributionForCurrentOS`) builds an installable package — **untested**, since the
-environment that wrote this has no display to actually run or click through a packaged build.
+Needs Docker (or Podman) locally to reproduce the CI cross-compile:
 
-**Android**: needs Android Studio (or JDK 17 + Android SDK 35 + NDK 27). Open the folder in
-Android Studio, let it sync, and run.
+```sh
+docker run --rm -v "$PWD:/home/kox/build" ghcr.io/koreader/koxtoolchain:kobo-latest bash -c '
+    source /home/kox/koxtoolchain/refs/x-compile.sh kobo env
+    export CC=arm-kobo-linux-gnueabihf-gcc CXX=arm-kobo-linux-gnueabihf-g++
+    cd /home/kox/build && ./build/build-kobo.sh
+'
+```
+
+This writes `native/build/libbookend_adept.so`. To install on the Kobo: copy
+`koplugin/bookend.koplugin/` (the whole folder) to KOReader's `plugins/` directory, and put
+`libbookend_adept.so` inside that copied folder alongside `main.lua`.
 
 ## Kobo setup (Clara BW)
 
 1. Install KOReader on the Kobo.
-2. Install the [LocalSend plugin](https://github.com/CookieCaptainD/localsend.koplugin) into
-   KOReader's `plugins` folder.
-3. In the plugin settings, turn on auto-accept for incoming files.
-4. Keep KOReader open with the receiver running and Wi-Fi sleep off.
+2. Copy `koplugin/bookend.koplugin/` (with `libbookend_adept.so` inside it, see Build) into
+   KOReader's `plugins/` folder.
+3. Restart KOReader.
 
-Open questions to test on the device: whether the receiver auto-starts with KOReader, whether it
-survives the Kobo sleeping, and whether auto-accept is available in the plugin.
+How the ACSM ticket itself gets onto the Kobo's filesystem in the first place is up to you —
+USB, KOReader's own cloud-storage plugin, Syncthing, whatever's easiest; this plugin only takes
+over once the `.acsm` file is already there and gets tapped.
 
 ## Next
 
-1. Run `:desktop:run` on the actual laptop and fix whatever the first real launch surfaces
-   (Compose window, file pickers, the native library actually loading via `java.library.path`).
-2. Fulfil a real ACSM file and fix whatever the ADEPT handshake surfaces: most likely the RSA/
-   PKCS12 byte-format mismatches noted above, and possibly needing a real Adobe ID if the
-   distributor doesn't allow anonymous fulfilment. Activation itself persists across restarts
-   (device.xml/activation.xml, under `~/.bookend/adept` on desktop) — only the Adobe ID/password
-   text isn't kept anywhere, by design, since they're only needed once per sign-in.
-3. No "Open With" file-association for `.acsm` is set up yet on desktop — for now, download
-   the ticket then pick it via the app's own "Open ACSM file…" button. A `.desktop` file plus a
-   MIME association would remove that one manual step later.
-4. Kobo-side questions (does the LocalSend KOReader plugin auto-start, auto-accept, survive
-   sleep) still need the physical device.
+1. Get a real cross-compile green in CI, iterating on `build/build-kobo.sh` the way the earlier
+   Android/desktop native builds were iterated on via real CI runs.
+2. Install the plugin on a real Kobo and see what actually happens when a `.acsm` file is tapped
+   — this is the big unknown flagged above, and nothing further should be built on top of the
+   file-manager integration until that's confirmed one way or another.
+3. Fulfil a real ACSM file on-device and see what the live ADEPT handshake surfaces.
+4. Wire up a real Adobe ID sign-in dialog (`MultiInputDialog`) if a distributor turns out to
+   need one — right now the menu entry just says so isn't done yet, since most distributors
+   allow anonymous activation.

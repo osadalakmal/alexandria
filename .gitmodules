@@ -1,9 +1,9 @@
-[submodule "app/src/main/cpp/third_party/libgourou"]
-	path = app/src/main/cpp/third_party/libgourou
+[submodule "native/third_party/libgourou"]
+	path = native/third_party/libgourou
 	url = https://github.com/SamuelMarks/libgourou.git
-[submodule "app/src/main/cpp/third_party/pugixml"]
-	path = app/src/main/cpp/third_party/pugixml
+[submodule "native/third_party/pugixml"]
+	path = native/third_party/pugixml
 	url = https://github.com/zeux/pugixml.git
-[submodule "app/src/main/cpp/third_party/uPDFParser"]
-	path = app/src/main/cpp/third_party/uPDFParser
+[submodule "native/third_party/uPDFParser"]
+	path = native/third_party/uPDFParser
 	url = https://forge.soutade.fr/soutade/uPDFParser.git
