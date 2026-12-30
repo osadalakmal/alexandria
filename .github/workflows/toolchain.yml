@@ -1,0 +1,48 @@
+name: Build Kobo toolchain
+
+# Builds the arm-kobo-linux-gnueabihf cross-compiler from source (via NiLuJe/koxtoolchain's
+# own crosstool-ng scripts) and publishes it as a GitHub Release asset, so the main CI
+# workflow can just download it instead of rebuilding a full GCC+glibc toolchain on every
+# push. Run this manually (Actions tab -> this workflow -> Run workflow) only when the
+# toolchain itself needs to change; bump `TOOLCHAIN_TAG` below when you do, so old CI runs
+# keep working against the old asset until everything's caught up.
+on:
+  workflow_dispatch:
+
+env:
+  TOOLCHAIN_TAG: kobo-toolchain-v1
+
+jobs:
+  build-and-publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install crosstool-ng build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential autoconf automake bison flex gawk libtool \
+            libtool-bin libncurses-dev curl file git gperf help2man texinfo unzip wget
+
+      - name: Build the Kobo cross-toolchain from source
+        run: |
+          export PATH="$PWD/build/toolchain-bootstrap/shim-bin:$PATH"
+          git clone --depth 1 https://github.com/NiLuJe/koxtoolchain.git /tmp/koxtoolchain
+          cd /tmp/koxtoolchain
+          ./gen-tc.sh kobo
+
+      - name: Package the toolchain
+        run: |
+          tar -C "$HOME/x-tools" -czf /tmp/arm-kobo-linux-gnueabihf.tar.gz arm-kobo-linux-gnueabihf
+
+      - name: Publish as a release asset
+        run: |
+          gh release delete "$TOOLCHAIN_TAG" --yes 2>/dev/null || true
+          gh release create "$TOOLCHAIN_TAG" /tmp/arm-kobo-linux-gnueabihf.tar.gz \
+            --title "Kobo cross-toolchain ($TOOLCHAIN_TAG)" \
+            --notes "arm-kobo-linux-gnueabihf, built from NiLuJe/koxtoolchain via gen-tc.sh kobo. Consumed by ci.yml's build-native job; not meant to be downloaded by hand."
+        env:
+          GH_TOKEN: ${{ github.token }}

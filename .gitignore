@@ -1,9 +1,2 @@
-*.iml
-.gradle/
-build/
-local.properties
-.idea/
+native/build/
 .DS_Store
-*.apk
-*.aab
-.cxx/

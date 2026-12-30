@@ -12,42 +12,26 @@ concurrency:
 jobs:
   build-native:
     runs-on: ubuntu-latest
-    # The toolchain build (first run only, see the cache step below) compiles binutils, GCC
-    # (twice) and glibc from source -- a real crosstool-ng bootstrap, not a quick job.
-    timeout-minutes: 120
+    timeout-minutes: 30
     env:
       TOOLCHAIN_DIR: /home/runner/x-tools/arm-kobo-linux-gnueabihf
+      TOOLCHAIN_TAG: kobo-toolchain-v1
     steps:
       - uses: actions/checkout@v4
         with:
           submodules: recursive
 
-      # The prebuilt ghcr.io/koreader/koxtoolchain image isn't actually pullable (403 even
-      # when authenticated, and its package page 404s logged out) -- it's restricted to the
-      # koreader org, despite its own README suggesting otherwise. Building the toolchain
-      # ourselves, from NiLuJe/koxtoolchain's own crosstool-ng-based scripts, sidesteps that.
-      - name: Cache Kobo cross-toolchain
-        id: cache-toolchain
-        uses: actions/cache@v4
-        with:
-          path: ${{ env.TOOLCHAIN_DIR }}
-          # Bump the suffix if koxtoolchain's build needs to change; nothing here ties it to
-          # a commit, so a stale cache has to be invalidated by hand, not automatically.
-          key: kobo-toolchain-v1
-
-      - name: Install crosstool-ng build dependencies
-        if: steps.cache-toolchain.outputs.cache-hit != 'true'
+      # The cross-compiler itself is built once (toolchain.yml, run by hand) and published
+      # as a release asset -- not rebuilt on every push. The prebuilt
+      # ghcr.io/koreader/koxtoolchain image isn't an option (403 even authenticated, and its
+      # package page 404s logged out: restricted to the koreader org despite its README),
+      # and building it from source via NiLuJe/koxtoolchain's crosstool-ng scripts takes
+      # 30-90+ minutes, so that only happens in toolchain.yml, on demand.
+      - name: Download the prebuilt Kobo cross-toolchain
         run: |
-          sudo apt-get update
-          sudo apt-get install -y build-essential autoconf automake bison flex gawk libtool \
-            libtool-bin libncurses-dev curl file git gperf help2man texinfo unzip wget
-
-      - name: Build the Kobo cross-toolchain from source
-        if: steps.cache-toolchain.outputs.cache-hit != 'true'
-        run: |
-          git clone --depth 1 https://github.com/NiLuJe/koxtoolchain.git /tmp/koxtoolchain
-          cd /tmp/koxtoolchain
-          ./gen-tc.sh kobo
+          mkdir -p "$(dirname "$TOOLCHAIN_DIR")"
+          curl -fsSL "https://github.com/${{ github.repository }}/releases/download/${TOOLCHAIN_TAG}/arm-kobo-linux-gnueabihf.tar.gz" \
+            | tar -C "$(dirname "$TOOLCHAIN_DIR")" -xzf -
 
       - name: Cross-compile libbookend_adept.so for Kobo
         run: |

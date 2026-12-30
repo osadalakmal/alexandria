@@ -36,10 +36,17 @@ and refuses to keep anything still copy-protected, or any PDF ticket.
     inspecting `META-INF/encryption.xml`) after a successful download.
 - **`build/build-kobo.sh`** — cross-compiles zlib, OpenSSL and libzip (none of which
   `koreader-base` vendors for the Kobo target) and then `native/`, once `arm-kobo-linux-gnueabihf-gcc`
-  is on `PATH`. That cross-compiler comes from [koxtoolchain](https://github.com/NiLuJe/koxtoolchain)'s
-  own crosstool-ng scripts (`./gen-tc.sh kobo`), built from source — its prebuilt Docker image
-  turned out to be restricted to the `koreader` org and not actually pullable. See
-  `.github/workflows/ci.yml` for the exact build/cache steps.
+  is on `PATH`.
+- **`.github/workflows/toolchain.yml`** — builds the `arm-kobo-linux-gnueabihf` cross-compiler
+  itself from source, via [koxtoolchain](https://github.com/NiLuJe/koxtoolchain)'s own
+  crosstool-ng scripts (`./gen-tc.sh kobo`) — its prebuilt Docker image turned out to be
+  restricted to the `koreader` org, not actually pullable — and publishes the result as a
+  GitHub Release asset (`kobo-toolchain-v1`). This is a real GCC+glibc bootstrap from source,
+  30-90+ minutes; it's run by hand (Actions tab -> "Build Kobo toolchain" -> Run workflow),
+  only when the toolchain itself needs to change, not on every push.
+- **`.github/workflows/ci.yml`**'s `build-native` job just downloads that release asset and
+  runs `build/build-kobo.sh` against it — the thing that actually needs testing on every
+  push is our own code, not crosstool-ng's.
 
 ## Status
 
@@ -78,26 +85,33 @@ plugin shape, `init()` calling `self.ui.menu:registerToMainMenu(self)`, `addToMa
 - Whether `require("socket.http")` / `require("ssl.https")` are the right require paths inside
   KOReader's own module namespace (fairly likely, since `koreader-base` vendors upstream
   `luasocket`/`luasec` under their normal module names, but unverified).
-- The cross-compile itself (OpenSSL's `Configure linux-generic32`, libzip's CMake invocation,
-  and now also building the `arm-kobo-linux-gnueabihf` toolchain itself from source via
-  crosstool-ng, after the prebuilt image turned out to be inaccessible) — CI either confirms
-  or refutes this on every push; treat a red `build-native` run as expected iteration, not a
-  surprise. The toolchain build itself is cached (`actions/cache`, keyed by a hand-bumped
-  version string, not a commit — invalidate it manually if `gen-tc.sh kobo`'s build ever needs
-  to change), since it's a real from-source GCC+glibc bootstrap and can take over an hour cold.
+- The cross-compile itself (OpenSSL's `Configure linux-generic32`, libzip's CMake invocation) —
+  CI either confirms or refutes this on every push; treat a red `build-native` run as expected
+  iteration, not a surprise. The toolchain build (`toolchain.yml`) is separate and not something
+  every push re-verifies — see "How it fits together" above.
+- `git.savannah.gnu.org` (where crosstool-ng normally fetches a fresh `config.sub`/`config.guess`
+  at build time) was down (502) when `toolchain.yml` was first written, so `build/toolchain-
+  bootstrap/` vendors a known-good copy of both and shims `wget`/`curl` to serve them instead
+  of hitting the network for just those two files — confirmed working directly (fetched a
+  current pair from a GitHub mirror, verified `config.sub` resolves `arm-kobo-linux-gnueabihf`
+  correctly, and shimmed both the request-URL-parsing and the pass-through-everything-else
+  behavior by hand before relying on it in CI).
 
 ## Build
 
-To reproduce the CI cross-compile locally, first build the Kobo cross-toolchain once (needs the
-host packages listed in `.github/workflows/ci.yml`'s "Install crosstool-ng build dependencies"
-step; this itself takes a while, see "What's confirmed vs. guessed" above):
+To reproduce the CI cross-compile locally, first get the Kobo cross-toolchain — either download
+the asset `toolchain.yml` already published (`gh release download kobo-toolchain-v1 -p '*.tar.gz'
+-O - | tar -C ~/x-tools -xzf -`), or build it yourself the same way that workflow does (needs the
+host packages listed in its "Install crosstool-ng build dependencies" step; this itself takes
+30-90+ minutes, see "What's confirmed vs. guessed" above):
 
 ```sh
+export PATH="$PWD/build/toolchain-bootstrap/shim-bin:$PATH"   # works around a flaky upstream fetch, see above
 git clone --depth 1 https://github.com/NiLuJe/koxtoolchain.git /tmp/koxtoolchain
 cd /tmp/koxtoolchain && ./gen-tc.sh kobo
 ```
 
-That installs to `~/x-tools/arm-kobo-linux-gnueabihf`. Then, from this repo:
+Either way, it ends up at `~/x-tools/arm-kobo-linux-gnueabihf`. Then, from this repo:
 
 ```sh
 export PATH="$HOME/x-tools/arm-kobo-linux-gnueabihf/bin:$PATH"
