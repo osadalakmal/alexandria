@@ -18,6 +18,9 @@ jobs:
         with:
           submodules: recursive
 
+      - name: Log in to ghcr.io
+        run: echo "${{ secrets.GHCR_PAT }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+
       - name: Cross-compile libbookend_adept.so for Kobo
         run: |
           docker run --rm -v "$PWD:/home/kox/build" ghcr.io/koreader/koxtoolchain:kobo-latest \
