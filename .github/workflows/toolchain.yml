@@ -34,6 +34,19 @@ jobs:
           cd /tmp/koxtoolchain
           ./gen-tc.sh kobo
 
+      # crosstool-ng's own log level doesn't include configure's output; on failure, dig the
+      # actual config.log (or build.log as a fallback) out of its scratch build dir so the
+      # real error -- not just "Build failed in step ..." -- ends up in the CI log.
+      - name: Dump build logs on failure
+        if: failure()
+        run: |
+          build_dir=/tmp/koxtoolchain/build/kobo/.build
+          echo "== most recent config.log(s) =="
+          find "$build_dir" -name config.log -newer /tmp/koxtoolchain/gen-tc.sh 2>/dev/null \
+            -exec sh -c 'echo "--- {} ---"; tail -n 100 "{}"' \;
+          echo "== tail of build.log =="
+          tail -n 200 "$build_dir/build.log" 2>/dev/null || true
+
       - name: Package the toolchain
         run: |
           tar -C "$HOME/x-tools" -czf /tmp/arm-kobo-linux-gnueabihf.tar.gz arm-kobo-linux-gnueabihf
