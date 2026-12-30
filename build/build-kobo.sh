@@ -1,16 +1,18 @@
 #!/usr/bin/env bash
 # Cross-compiles libbookend_adept.so for the Kobo target (arm-kobo-linux-gnueabihf).
 #
-# Run inside the koxtoolchain container (ghcr.io/koreader/koxtoolchain:kobo-latest), after
-# sourcing its environment script -- see .github/workflows/ci.yml for the exact command.
-# Expects CC and CXX already exported to the cross compiler (e.g.
-# arm-kobo-linux-gnueabihf-gcc / -g++).
+# Needs CC and CXX already exported to the cross compiler (e.g.
+# arm-kobo-linux-gnueabihf-gcc / -g++) -- see .github/workflows/ci.yml, which downloads the
+# toolchain .github/workflows/toolchain.yml built and published, or build that workflow's
+# steps yourself locally.
 #
-# None of zlib, OpenSSL or libzip are vendored in this repo (unlike libgourou/pugixml/
-# uPDFParser, which are git submodules): they're generic, independently-versioned C
+# None of zlib, OpenSSL, libzip or curl are vendored in this repo (unlike libgourou/
+# pugixml/uPDFParser, which are git submodules): they're generic, independently-versioned C
 # libraries with their own release cycles, so this script fetches pinned tarballs instead.
 # See native/CMakeLists.txt for why they're needed: libgourou's own reference
-# DRMProcessorClient (which this build reuses almost unmodified) is written against them.
+# DRMProcessorClient (which this build reuses almost unmodified) is written against them --
+# curl only because its base-class sendHTTPRequest (dead code for us, since
+# KoreaderDRMClient overrides it) still has to compile as part of that same file.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -28,6 +30,7 @@ JOBS="$(nproc)"
 ZLIB_VERSION=1.4
 OPENSSL_VERSION=3.3.2
 LIBZIP_VERSION=1.11.2
+CURL_VERSION=8.24.0
 
 fetch() {
     local url="$1" dir="$2"
@@ -42,7 +45,11 @@ if [ ! -f zlib/install/lib/libz.a ]; then
     fetch "https://zlib.net/zlib-${ZLIB_VERSION}.tar.gz" zlib/src
     (
         cd zlib/src
-        CC="$CC" AR="$AR" RANLIB="$RANLIB" ./configure --prefix="$BUILD/zlib/install" --static
+        # -fPIC: all of these static libs end up linked into our own shared library
+        # (libbookend_adept.so), which requires it (confirmed directly: omitting it on
+        # libzip/curl failed the final link with "recompile with -fPIC" relocation errors).
+        CC="$CC" CFLAGS="-fPIC" AR="$AR" RANLIB="$RANLIB" \
+            ./configure --prefix="$BUILD/zlib/install" --static
         make -j"$JOBS"
         make install
     )
@@ -82,10 +89,35 @@ if [ ! -f libzip/install/lib/libzip.a ]; then
             -DENABLE_COMMONCRYPTO=OFF -DENABLE_GNUTLS=OFF -DENABLE_MBEDTLS=OFF -DENABLE_OPENSSL=OFF \
             -DENABLE_BZIP2=OFF -DENABLE_LZMA=OFF -DENABLE_ZSTD=OFF \
             -DBUILD_TOOLS=OFF -DBUILD_REGRESS=OFF -DBUILD_EXAMPLES=OFF -DBUILD_DOC=OFF \
+            -DCMAKE_C_FLAGS="-fPIC" \
             -DZLIB_LIBRARY="$BUILD/zlib/install/lib/libz.a" \
             -DZLIB_INCLUDE_DIR="$BUILD/zlib/install/include"
         cmake --build . -j"$JOBS"
         cmake --install .
+    )
+fi
+
+echo "== curl $CURL_VERSION =="
+if [ ! -f curl/install/lib/libcurl.a ]; then
+    fetch "https://curl.se/download/curl-${CURL_VERSION}.tar.gz" curl/src
+    (
+        cd curl/src
+        # Only needed so libgourou's reference drmprocessorclientimpl.cpp (reused almost
+        # unmodified -- see native/CMakeLists.txt) compiles and links: its base-class
+        # sendHTTPRequest calls real curl functions, even though KoreaderDRMClient
+        # overrides that method and this code path is never actually reached at runtime.
+        # No protocol support beyond HTTPS is needed for that, so most is disabled.
+        CFLAGS="-fPIC" ./configure --host=arm-kobo-linux-gnueabihf --prefix="$BUILD/curl/install" \
+            --disable-shared --enable-static \
+            --with-openssl="$BUILD/openssl/install" \
+            --with-zlib="$BUILD/zlib/install" \
+            --without-libpsl --without-brotli --without-zstd --without-nghttp2 \
+            --without-librtmp --disable-ldap --disable-ldaps --disable-rtsp \
+            --disable-dict --disable-telnet --disable-tftp --disable-pop3 \
+            --disable-imap --disable-smtp --disable-gopher --disable-mqtt \
+            --disable-manual --disable-docs
+        make -j"$JOBS"
+        make install
     )
 fi
 
@@ -99,7 +131,8 @@ mkdir -p native
         -DCMAKE_CXX_COMPILER="$CXX" \
         -DZLIB_PREFIX="$BUILD/zlib/install" \
         -DOPENSSL_PREFIX="$BUILD/openssl/install" \
-        -DLIBZIP_PREFIX="$BUILD/libzip/install"
+        -DLIBZIP_PREFIX="$BUILD/libzip/install" \
+        -DCURL_PREFIX="$BUILD/curl/install"
     cmake --build . -j"$JOBS"
 )
 

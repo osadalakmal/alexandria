@@ -3,6 +3,7 @@
 
 #include <fulfillment_item.h>
 #include <libgourou.h>
+#include <libgourou_common.h>
 #include <zip.h>
 
 #include <cstdio>

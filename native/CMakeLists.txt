@@ -9,11 +9,11 @@ set(LIBGOUROU_DIR ${CMAKE_CURRENT_SOURCE_DIR}/third_party/libgourou)
 set(PUGIXML_DIR ${CMAKE_CURRENT_SOURCE_DIR}/third_party/pugixml)
 set(UPDFPARSER_DIR ${CMAKE_CURRENT_SOURCE_DIR}/third_party/uPDFParser)
 
-if(NOT ZLIB_PREFIX OR NOT OPENSSL_PREFIX OR NOT LIBZIP_PREFIX)
+if(NOT ZLIB_PREFIX OR NOT OPENSSL_PREFIX OR NOT LIBZIP_PREFIX OR NOT CURL_PREFIX)
     message(FATAL_ERROR
-        "Pass -DZLIB_PREFIX=... -DOPENSSL_PREFIX=... -DLIBZIP_PREFIX=..., each a "
-        "cross-built install prefix with include/ and lib/ underneath. See "
-        "build/build-kobo.sh, which cross-compiles all three before configuring this.")
+        "Pass -DZLIB_PREFIX=... -DOPENSSL_PREFIX=... -DLIBZIP_PREFIX=... -DCURL_PREFIX=..., "
+        "each a cross-built install prefix with include/ and lib/ underneath. See "
+        "build/build-kobo.sh, which cross-compiles all four before configuring this.")
 endif()
 
 add_library(pugixml STATIC ${PUGIXML_DIR}/src/pugixml.cpp)
@@ -52,6 +52,7 @@ target_include_directories(koreader_client PUBLIC
     ${OPENSSL_PREFIX}/include
     ${LIBZIP_PREFIX}/include
     ${ZLIB_PREFIX}/include
+    ${CURL_PREFIX}/include
 )
 target_link_libraries(koreader_client PUBLIC gourou)
 
@@ -59,6 +60,7 @@ add_library(bookend_adept SHARED adept_shim.cpp)
 target_include_directories(bookend_adept PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(bookend_adept PRIVATE
     koreader_client
+    ${CURL_PREFIX}/lib/libcurl.a
     ${LIBZIP_PREFIX}/lib/libzip.a
     ${OPENSSL_PREFIX}/lib/libssl.a
     ${OPENSSL_PREFIX}/lib/libcrypto.a
