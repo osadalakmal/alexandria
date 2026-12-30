@@ -7,9 +7,13 @@
 # glibc-manual compatibility issue, not specific to our setup.
 #
 # Neither crosstool-ng's own docs nor glibc's manual matter here -- only the resulting
-# cross-compiler does -- so always succeed without doing real work, writing an empty
-# placeholder for whatever output file was requested so a later `make` step that expects
-# the file to exist doesn't fail on it being missing instead.
+# cross-compiler does -- so always succeed without doing real work, writing a placeholder
+# for whatever output file was requested so a later `make` step that expects the file to
+# exist doesn't fail on it being missing instead. The placeholder can't be truly empty:
+# confirmed directly that `install-info` refuses a 0-byte .info file ("empty file", exit
+# nonzero), which is fatal for glibc's install (though not, it turns out, for binutils' --
+# its Makefile tolerates that specific failure; glibc's doesn't). A minimal non-empty file
+# gets only a harmless "no info dir entry" warning and exits 0.
 set -e
 
 out=""
@@ -35,5 +39,5 @@ if [ -z "$out" ]; then
   done
 fi
 
-[ -n "$out" ] && : > "$out"
+[ -n "$out" ] && printf '%s\n' "Placeholder; makeinfo was skipped for this build (see shim-bin/makeinfo)." > "$out"
 exit 0
