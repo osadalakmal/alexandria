@@ -1,19 +1,23 @@
 #!/bin/bash
-# crosstool-ng refreshes config.sub/config.guess from git.savannah.gnu.org at build time
-# (some bundled package tarballs ship stale copies that don't recognize newer triplets).
-# That host is prone to outages -- confirmed down (502) as of 2026-12-30 -- so serve our
-# own vendored copies for those two files instead of hitting the network at all; every
-# other download falls through to the real wget unchanged.
+# Two unrelated problems with crosstool-ng's own downloads, worked around by intercepting
+# wget/curl here instead of patching crosstool-ng itself:
+#
+# 1. It refreshes config.sub/config.guess from git.savannah.gnu.org at build time (some
+#    bundled package tarballs ship stale copies that don't recognize newer triplets). That
+#    host is prone to outages -- confirmed down (502) as of 2026-12-30 -- so serve our own
+#    vendored copies of both instead of hitting the network for them at all.
+# 2. Some package mirrors it resolves to serve a tarball whose bytes don't match the
+#    checksum crosstool-ng pins -- confirmed for gmp-6.2.1.tar.xz: the exact same wrong
+#    SHA512 came back on two separate CI runs, and a direct fetch of the same file from
+#    gmplib.org (done by hand, from a different network) matched the pinned checksum
+#    exactly. So for specific files known to hit this, force a known-good URL instead of
+#    whatever crosstool-ng asked for.
+#
+# Everything else falls through to the real wget unchanged.
 set -e
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 url="${*: -1}"
-
-case "$url" in
-  *config.sub*) src="$here/../config.sub" ;;
-  *config.guess*) src="$here/../config.guess" ;;
-  *) exec /usr/bin/wget "$@" ;;
-esac
 
 dest=""
 prev=""
@@ -21,8 +25,20 @@ for a in "$@"; do
   [ "$prev" = "-O" ] && dest="$a"
   prev="$a"
 done
+
+case "$url" in
+  *config.sub*) src="$here/../config.sub" ;;
+  *config.guess*) src="$here/../config.guess" ;;
+  *gmp-6.2.1.tar.xz) good_url="https://gmplib.org/download/gmp/gmp-6.2.1.tar.xz" ;;
+  *) exec /usr/bin/wget "$@" ;;
+esac
+
 if [ -z "$dest" ]; then
   echo "wget shim: couldn't find a -O destination in: $*" >&2
   exit 1
+fi
+
+if [ -n "${good_url:-}" ]; then
+  exec /usr/bin/wget -O "$dest" "$good_url"
 fi
 cp "$src" "$dest"

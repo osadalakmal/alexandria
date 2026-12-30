@@ -6,20 +6,26 @@ set -e
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 url="${*: -1}"
 
-case "$url" in
-  *config.sub*) src="$here/../config.sub" ;;
-  *config.guess*) src="$here/../config.guess" ;;
-  *) exec /usr/bin/curl "$@" ;;
-esac
-
 dest=""
 prev=""
 for a in "$@"; do
   [ "$prev" = "-o" ] && dest="$a"
   prev="$a"
 done
+
+case "$url" in
+  *config.sub*) src="$here/../config.sub" ;;
+  *config.guess*) src="$here/../config.guess" ;;
+  *gmp-6.2.1.tar.xz) good_url="https://gmplib.org/download/gmp/gmp-6.2.1.tar.xz" ;;
+  *) exec /usr/bin/curl "$@" ;;
+esac
+
 if [ -z "$dest" ]; then
   echo "curl shim: couldn't find a -o destination in: $*" >&2
   exit 1
+fi
+
+if [ -n "${good_url:-}" ]; then
+  exec /usr/bin/curl -fsSL -o "$dest" "$good_url"
 fi
 cp "$src" "$dest"
