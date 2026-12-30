@@ -16,6 +16,8 @@
 # Everything else falls through to the real wget unchanged.
 set -e
 
+echo "wget shim called: $*" >> /tmp/shim-debug.log
+
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 url="${*: -1}"
 

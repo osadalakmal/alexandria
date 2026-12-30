@@ -3,6 +3,8 @@
 # when CT_WGET isn't set -- see that file's comment for why this exists.
 set -e
 
+echo "curl shim called: $*" >> /tmp/shim-debug.log
+
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 url="${*: -1}"
 

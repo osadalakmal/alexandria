@@ -30,6 +30,8 @@ jobs:
       - name: Build the Kobo cross-toolchain from source
         run: |
           export PATH="$PWD/build/toolchain-bootstrap/shim-bin:$PATH"
+          echo "wget resolves to: $(command -v wget)"
+          echo "curl resolves to: $(command -v curl)"
           git clone --depth 1 https://github.com/NiLuJe/koxtoolchain.git /tmp/koxtoolchain
           cd /tmp/koxtoolchain
           ./gen-tc.sh kobo
@@ -45,6 +47,8 @@ jobs:
           echo "== every build.log/config.log under /tmp/koxtoolchain =="
           find /tmp/koxtoolchain -name 'build.log' -o -name 'config.log' 2>/dev/null \
             | while read -r f; do echo "--- $f ---"; tail -n 150 "$f"; done
+          echo "== shim call log =="
+          cat /tmp/shim-debug.log 2>/dev/null || echo "(no shim-debug.log -- shim was never invoked)"
 
       - name: Package the toolchain
         run: |
