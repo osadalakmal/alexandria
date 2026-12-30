@@ -12,26 +12,49 @@ concurrency:
 jobs:
   build-native:
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    # The toolchain build (first run only, see the cache step below) compiles binutils, GCC
+    # (twice) and glibc from source -- a real crosstool-ng bootstrap, not a quick job.
+    timeout-minutes: 120
+    env:
+      TOOLCHAIN_DIR: /home/runner/x-tools/arm-kobo-linux-gnueabihf
     steps:
       - uses: actions/checkout@v4
         with:
           submodules: recursive
 
-      - name: Log in to ghcr.io
-        run: echo "${{ secrets.GHCR_PAT }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+      # The prebuilt ghcr.io/koreader/koxtoolchain image isn't actually pullable (403 even
+      # when authenticated, and its package page 404s logged out) -- it's restricted to the
+      # koreader org, despite its own README suggesting otherwise. Building the toolchain
+      # ourselves, from NiLuJe/koxtoolchain's own crosstool-ng-based scripts, sidesteps that.
+      - name: Cache Kobo cross-toolchain
+        id: cache-toolchain
+        uses: actions/cache@v4
+        with:
+          path: ${{ env.TOOLCHAIN_DIR }}
+          # Bump the suffix if koxtoolchain's build needs to change; nothing here ties it to
+          # a commit, so a stale cache has to be invalidated by hand, not automatically.
+          key: kobo-toolchain-v1
+
+      - name: Install crosstool-ng build dependencies
+        if: steps.cache-toolchain.outputs.cache-hit != 'true'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential autoconf automake bison flex gawk libtool \
+            libtool-bin libncurses-dev curl file git gperf help2man texinfo unzip wget
+
+      - name: Build the Kobo cross-toolchain from source
+        if: steps.cache-toolchain.outputs.cache-hit != 'true'
+        run: |
+          git clone --depth 1 https://github.com/NiLuJe/koxtoolchain.git /tmp/koxtoolchain
+          cd /tmp/koxtoolchain
+          ./gen-tc.sh kobo
 
       - name: Cross-compile libbookend_adept.so for Kobo
         run: |
-          docker run --rm -v "$PWD:/home/kox/build" ghcr.io/koreader/koxtoolchain:kobo-latest \
-            bash -c '
-              set -e
-              source /home/kox/koxtoolchain/refs/x-compile.sh kobo env
-              export CC=arm-kobo-linux-gnueabihf-gcc
-              export CXX=arm-kobo-linux-gnueabihf-g++
-              cd /home/kox/build
-              ./build/build-kobo.sh
-            '
+          export PATH="${{ env.TOOLCHAIN_DIR }}/bin:$PATH"
+          export CC=arm-kobo-linux-gnueabihf-gcc
+          export CXX=arm-kobo-linux-gnueabihf-g++
+          ./build/build-kobo.sh
 
       - name: Upload native library
         uses: actions/upload-artifact@v4

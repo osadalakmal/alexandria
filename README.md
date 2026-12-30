@@ -35,9 +35,11 @@ and refuses to keep anything still copy-protected, or any PDF ticket.
     activate/fulfil/destroy), plus the "is this EPUB still protected" check (via libzip,
     inspecting `META-INF/encryption.xml`) after a successful download.
 - **`build/build-kobo.sh`** — cross-compiles zlib, OpenSSL and libzip (none of which
-  `koreader-base` vendors for the Kobo target) and then `native/`, all via the
-  [koxtoolchain](https://github.com/NiLuJe/koxtoolchain) cross-compiler. See `.github/workflows/ci.yml`
-  for the exact Docker invocation.
+  `koreader-base` vendors for the Kobo target) and then `native/`, once `arm-kobo-linux-gnueabihf-gcc`
+  is on `PATH`. That cross-compiler comes from [koxtoolchain](https://github.com/NiLuJe/koxtoolchain)'s
+  own crosstool-ng scripts (`./gen-tc.sh kobo`), built from source — its prebuilt Docker image
+  turned out to be restricted to the `koreader` org and not actually pullable. See
+  `.github/workflows/ci.yml` for the exact build/cache steps.
 
 ## Status
 
@@ -77,19 +79,30 @@ plugin shape, `init()` calling `self.ui.menu:registerToMainMenu(self)`, `addToMa
   KOReader's own module namespace (fairly likely, since `koreader-base` vendors upstream
   `luasocket`/`luasec` under their normal module names, but unverified).
 - The cross-compile itself (OpenSSL's `Configure linux-generic32`, libzip's CMake invocation,
-  the exact `koxtoolchain` environment-activation command) — CI either confirms or refutes this
-  on every push; treat a red `build-native` run as expected iteration, not a surprise.
+  and now also building the `arm-kobo-linux-gnueabihf` toolchain itself from source via
+  crosstool-ng, after the prebuilt image turned out to be inaccessible) — CI either confirms
+  or refutes this on every push; treat a red `build-native` run as expected iteration, not a
+  surprise. The toolchain build itself is cached (`actions/cache`, keyed by a hand-bumped
+  version string, not a commit — invalidate it manually if `gen-tc.sh kobo`'s build ever needs
+  to change), since it's a real from-source GCC+glibc bootstrap and can take over an hour cold.
 
 ## Build
 
-Needs Docker (or Podman) locally to reproduce the CI cross-compile:
+To reproduce the CI cross-compile locally, first build the Kobo cross-toolchain once (needs the
+host packages listed in `.github/workflows/ci.yml`'s "Install crosstool-ng build dependencies"
+step; this itself takes a while, see "What's confirmed vs. guessed" above):
 
 ```sh
-docker run --rm -v "$PWD:/home/kox/build" ghcr.io/koreader/koxtoolchain:kobo-latest bash -c '
-    source /home/kox/koxtoolchain/refs/x-compile.sh kobo env
-    export CC=arm-kobo-linux-gnueabihf-gcc CXX=arm-kobo-linux-gnueabihf-g++
-    cd /home/kox/build && ./build/build-kobo.sh
-'
+git clone --depth 1 https://github.com/NiLuJe/koxtoolchain.git /tmp/koxtoolchain
+cd /tmp/koxtoolchain && ./gen-tc.sh kobo
+```
+
+That installs to `~/x-tools/arm-kobo-linux-gnueabihf`. Then, from this repo:
+
+```sh
+export PATH="$HOME/x-tools/arm-kobo-linux-gnueabihf/bin:$PATH"
+export CC=arm-kobo-linux-gnueabihf-gcc CXX=arm-kobo-linux-gnueabihf-g++
+./build/build-kobo.sh
 ```
 
 This writes `native/build/libbookend_adept.so`. To install on the Kobo: copy
