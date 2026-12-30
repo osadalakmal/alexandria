@@ -15,7 +15,9 @@ env:
 jobs:
   build-and-publish:
     runs-on: ubuntu-latest
-    timeout-minutes: 180
+    # 180 wasn't enough: a prior run was still actively compiling (not stuck) when it hit that
+    # ceiling and got cancelled. 360 is the max GitHub-hosted runners allow.
+    timeout-minutes: 360
     permissions:
       contents: write
     steps:
