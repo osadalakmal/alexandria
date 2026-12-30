@@ -22,28 +22,38 @@ and refuses to keep anything still copy-protected, or any PDF ticket.
   - `third_party/libgourou` (git submodule, LGPLv3) — the real ADEPT protocol implementation.
     Its own `utils/drmprocessorclientimpl.cpp` — libgourou's *reference* `DRMProcessorClient`,
     normally skipped by embedders because it pulls in OpenSSL + libcurl + libzip — is reused
-    here almost unmodified (see `koreader_client.h`/`.cpp`): the Kobo target doesn't have a
-    libcurl to link against, so the one thing patched is `sendHTTPRequest`, redirected to a
-    callback the Lua plugin registers. Digest, RSA, AES, RC4 and zip handling are all the
-    *original, unmodified* reference-client code — not reimplemented, unlike the abandoned
-    Android/desktop builds, which had to reimplement all of that against Kotlin/JVM crypto
-    because neither Android nor a desktop JVM gave them a C library to link against directly.
+    here almost unmodified (see `koreader_client.h`/`.cpp`): the one thing patched is
+    `sendHTTPRequest`, overridden to call a callback the Lua plugin registers instead. The base
+    class's own `sendHTTPRequest` (real libcurl calls) never runs, but the file still has to
+    compile and link as one translation unit, so `build/build-kobo.sh` cross-compiles a minimal
+    static libcurl purely to satisfy that — it's never actually called. Digest, RSA, AES, RC4
+    and zip handling are all the *original, unmodified* reference-client code — not
+    reimplemented, unlike the abandoned Android/desktop builds, which had to reimplement all of
+    that against Kotlin/JVM crypto because neither Android nor a desktop JVM gave them a C
+    library to link against directly.
   - `third_party/pugixml` (submodule, MIT) and `third_party/uPDFParser` (submodule, LGPLv3) —
     libgourou's own dependencies (the latter only to satisfy a compile-time `#include`; this
     plugin refuses PDF tickets before ever calling `download()` on one).
   - `adept_shim.{h,cpp}` — the small C API the Lua plugin actually calls (create/sign-in/
     activate/fulfil/destroy), plus the "is this EPUB still protected" check (via libzip,
     inspecting `META-INF/encryption.xml`) after a successful download.
-- **`build/build-kobo.sh`** — cross-compiles zlib, OpenSSL and libzip (none of which
+- **`build/build-kobo.sh`** — cross-compiles zlib, OpenSSL, libzip and curl (none of which
   `koreader-base` vendors for the Kobo target) and then `native/`, once `arm-kobo-linux-gnueabihf-gcc`
-  is on `PATH`.
+  is on `PATH`. Confirmed end-to-end: produces a real ARM/EABI5 `libbookend_adept.so` depending
+  on nothing but `libc`/`libstdc++`/`libdl`/`libpthread`/`libm`/`libgcc_s`.
 - **`.github/workflows/toolchain.yml`** — builds the `arm-kobo-linux-gnueabihf` cross-compiler
   itself from source, via [koxtoolchain](https://github.com/NiLuJe/koxtoolchain)'s own
   crosstool-ng scripts (`./gen-tc.sh kobo`) — its prebuilt Docker image turned out to be
   restricted to the `koreader` org, not actually pullable — and publishes the result as a
-  GitHub Release asset (`kobo-toolchain-v1`). This is a real GCC+glibc bootstrap from source,
-  30-90+ minutes; it's run by hand (Actions tab -> "Build Kobo toolchain" -> Run workflow),
-  only when the toolchain itself needs to change, not on every push.
+  GitHub Release asset (`kobo-toolchain-v1`). This is a real GCC+glibc bootstrap from source; on
+  a GitHub-hosted runner's 2-vCPU box it took over 3 hours in testing (`timeout-minutes: 360`),
+  versus under 30 minutes on an 8-core machine, so it's run by hand (Actions tab -> "Build Kobo
+  toolchain" -> Run workflow) only when the toolchain itself needs to change, not on every push.
+  The currently-published `kobo-toolchain-v1` asset was built and published locally (same
+  `gen-tc.sh kobo` steps, same `build/toolchain-bootstrap` shims) rather than through this
+  workflow's own CI run, which hasn't been re-verified since the last fix to
+  `build/toolchain-bootstrap/shim-bin/makeinfo` — worth doing once, to confirm the workflow
+  itself still reproduces it.
 - **`.github/workflows/ci.yml`**'s `build-native` job just downloads that release asset and
   runs `build/build-kobo.sh` against it — the thing that actually needs testing on every
   push is our own code, not crosstool-ng's.
@@ -52,8 +62,8 @@ and refuses to keep anything still copy-protected, or any PDF ticket.
 
 | Piece | State |
 |---|---|
-| `native/` — ADEPT fulfilment via libgourou's own reference client | **Written, not yet run on a real device or against a real ACSM file.** See below |
-| `build/build-kobo.sh` — cross-compile for Kobo | Written; **CI cross-compiles it for real**, so it's at least known to build |
+| `native/` — ADEPT fulfilment via libgourou's own reference client | **Compiles and links for real** (see below); not yet run on a real device or against a real ACSM file |
+| `build/build-kobo.sh` — cross-compile for Kobo | **Confirmed end-to-end, both locally and in CI**: produces a real ARM/EABI5 `libbookend_adept.so` |
 | `koplugin/bookend.koplugin` — the Lua plugin itself | Written; syntax-checked in CI, **never loaded inside real KOReader** |
 
 ## What's confirmed vs. guessed
@@ -85,17 +95,23 @@ plugin shape, `init()` calling `self.ui.menu:registerToMainMenu(self)`, `addToMa
 - Whether `require("socket.http")` / `require("ssl.https")` are the right require paths inside
   KOReader's own module namespace (fairly likely, since `koreader-base` vendors upstream
   `luasocket`/`luasec` under their normal module names, but unverified).
-- The cross-compile itself (OpenSSL's `Configure linux-generic32`, libzip's CMake invocation) —
-  CI either confirms or refutes this on every push; treat a red `build-native` run as expected
-  iteration, not a surprise. The toolchain build (`toolchain.yml`) is separate and not something
-  every push re-verifies — see "How it fits together" above.
+- The cross-compile itself (OpenSSL's `Configure linux-generic32`, libzip's and curl's builds,
+  the final link into a shared object) — confirmed working, both run locally against a real
+  cross-toolchain and green in CI (`build-native`), producing a real ARM/EABI5 shared object.
+  The toolchain build (`toolchain.yml`) is separate and not something every push re-verifies —
+  see "How it fits together" above, including the one piece of that *not* yet re-confirmed: the
+  workflow's own CI run with the latest `makeinfo` shim fix.
 - `git.savannah.gnu.org` (where crosstool-ng normally fetches a fresh `config.sub`/`config.guess`
   at build time) was down (502) when `toolchain.yml` was first written, so `build/toolchain-
   bootstrap/` vendors a known-good copy of both and shims `wget`/`curl` to serve them instead
   of hitting the network for just those two files — confirmed working directly (fetched a
   current pair from a GitHub mirror, verified `config.sub` resolves `arm-kobo-linux-gnueabihf`
   correctly, and shimmed both the request-URL-parsing and the pass-through-everything-else
-  behavior by hand before relying on it in CI).
+  behavior by hand before relying on it in CI). The same directory also shims `makeinfo`: a
+  modern host `makeinfo` can't process glibc's bundled (old) manual source, but crosstool-ng's
+  own `./configure` hard-requires `makeinfo` to merely exist on `PATH` — so the shim is a no-op
+  that writes a small non-empty placeholder for whatever output file was requested (truly empty
+  placeholders made a *later* `install-info` step fail outright; confirmed directly) and exits 0.
 
 ## Build
 
@@ -136,12 +152,12 @@ over once the `.acsm` file is already there and gets tapped.
 
 ## Next
 
-1. Get a real cross-compile green in CI, iterating on `build/build-kobo.sh` the way the earlier
-   Android/desktop native builds were iterated on via real CI runs.
-2. Install the plugin on a real Kobo and see what actually happens when a `.acsm` file is tapped
+1. Install the plugin on a real Kobo and see what actually happens when a `.acsm` file is tapped
    — this is the big unknown flagged above, and nothing further should be built on top of the
    file-manager integration until that's confirmed one way or another.
-3. Fulfil a real ACSM file on-device and see what the live ADEPT handshake surfaces.
-4. Wire up a real Adobe ID sign-in dialog (`MultiInputDialog`) if a distributor turns out to
+2. Fulfil a real ACSM file on-device and see what the live ADEPT handshake surfaces.
+3. Wire up a real Adobe ID sign-in dialog (`MultiInputDialog`) if a distributor turns out to
    need one — right now the menu entry just says so isn't done yet, since most distributors
    allow anonymous activation.
+4. Re-run `toolchain.yml` itself in CI (not just locally) to confirm it still reproduces
+   `kobo-toolchain-v1` with the current `build/toolchain-bootstrap` fixes.
