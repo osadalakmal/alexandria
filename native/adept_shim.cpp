@@ -6,12 +6,32 @@
 #include <libgourou_common.h>
 #include <zip.h>
 
+#include <openssl/core.h>
+#include <openssl/provider.h>
+
 #include <cstdio>
 #include <string>
 #include <sys/stat.h>
 #include <vector>
 
+// Not in any public OpenSSL header (OpenSSL's own test suite declares it the same way --
+// see test/endecode_test.c) because the legacy provider is normally a separate loadable
+// module (legacy.so), not something an application links directly. We do link it directly
+// (see native/CMakeLists.txt's OPENSSL_LEGACY_LIB): our OpenSSL build is static (no-shared),
+// so there's no legacy.so on disk at all, and DRMProcessorClientImpl's constructor (reused
+// as-is -- see koreader_client.h/.cpp) hard-requires the legacy provider to load, throwing
+// gourou::Exception 0x500e otherwise. Confirmed directly: it crashed exactly this way on a
+// real Kobo, looking for legacy.so at the build machine's own path. Registering it as a
+// builtin here makes OSSL_PROVIDER_load(NULL, "legacy") find it without any dlopen at all.
+extern "C" OSSL_provider_init_fn ossl_legacy_provider_init;
+
 namespace {
+
+void ensureLegacyProviderRegistered() {
+    static bool registered = (OSSL_PROVIDER_add_builtin(nullptr, "legacy",
+                                                          ossl_legacy_provider_init) != 0);
+    (void)registered;
+}
 
 struct Handle {
     KoreaderDRMClient* client = nullptr;
@@ -51,12 +71,19 @@ bool isEpubProtected(const char* path) {
 
 } // namespace
 
+// Explicit default visibility: native/CMakeLists.txt sets hidden visibility as the default
+// for everything in this library (so OpenSSL/curl/libzip/libgourou's own symbols, statically
+// linked in, don't leak out and collide with KOReader's own libcrypto.so.57 -- see
+// bookend_adept.map), so our own public API has to opt back in explicitly.
+#define KOADEPT_API __attribute__((visibility("default")))
+
 extern "C" {
 
-void koadept_set_http_callback(KoadeptHttpFn fn) { KoreaderDRMClient::setHttpCallback(fn); }
+KOADEPT_API void koadept_set_http_callback(KoadeptHttpFn fn) { KoreaderDRMClient::setHttpCallback(fn); }
 
-void* koadept_create(const char* adept_dir) {
+KOADEPT_API void* koadept_create(const char* adept_dir) {
     mkdir(adept_dir, 0700); // Ignore failure: likely just "already exists".
+    ensureLegacyProviderRegistered();
 
     auto* client = new KoreaderDRMClient();
     try {
@@ -72,19 +99,19 @@ void* koadept_create(const char* adept_dir) {
     }
 }
 
-void koadept_destroy(void* handle) {
+KOADEPT_API void koadept_destroy(void* handle) {
     Handle* h = asHandle(handle);
     delete h->processor;
     delete h->client;
     delete h;
 }
 
-int koadept_is_activated(void* handle) {
+KOADEPT_API int koadept_is_activated(void* handle) {
     Handle* h = asHandle(handle);
     return h->processor->getUser()->getPKCS12().length() > 0 ? 1 : 0;
 }
 
-int koadept_sign_in(void* handle, const char* adobe_id, const char* password) {
+KOADEPT_API int koadept_sign_in(void* handle, const char* adobe_id, const char* password) {
     Handle* h = asHandle(handle);
     try {
         h->processor->signIn(adobe_id, password);
@@ -95,7 +122,7 @@ int koadept_sign_in(void* handle, const char* adobe_id, const char* password) {
     }
 }
 
-int koadept_activate_device(void* handle) {
+KOADEPT_API int koadept_activate_device(void* handle) {
     Handle* h = asHandle(handle);
     try {
         h->processor->activateDevice();
@@ -106,7 +133,7 @@ int koadept_activate_device(void* handle) {
     }
 }
 
-int koadept_fulfill(void* handle, const char* acsm_path, const char* output_path) {
+KOADEPT_API int koadept_fulfill(void* handle, const char* acsm_path, const char* output_path) {
     Handle* h = asHandle(handle);
     gourou::FulfillmentItem* item = nullptr;
     try {
@@ -135,6 +162,6 @@ int koadept_fulfill(void* handle, const char* acsm_path, const char* output_path
     }
 }
 
-const char* koadept_last_error(void* handle) { return asHandle(handle)->lastError.c_str(); }
+KOADEPT_API const char* koadept_last_error(void* handle) { return asHandle(handle)->lastError.c_str(); }
 
 } // extern "C"

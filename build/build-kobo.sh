@@ -75,6 +75,25 @@ if [ ! -f openssl/install/lib/libcrypto.a ]; then
     )
 fi
 
+# The legacy provider (RC4, among others -- DRMProcessorClientImpl hard-requires it to load,
+# see adept_shim.cpp) is normally a separate loadable module (legacy.so), which a no-shared
+# build never produces. `providers/liblegacy.a` has the actual algorithm implementations, but
+# not a usable entry point: its own build of legacyprov.c defines a generically-named
+# "OSSL_provider_init" (meant only for *.so modules, which have exactly one provider each, so
+# no name collision), not "ossl_legacy_provider_init" -- that renaming only happens with
+# -DSTATIC_LEGACY defined, which OpenSSL's own build only ever does for its test binaries
+# (confirmed directly in Makefile.in), never for liblegacy.a itself. So compile that one file
+# ourselves, the same way, and link the resulting object directly (see native/CMakeLists.txt).
+if [ ! -f openssl/install/lib/legacyprov_static.o ]; then
+    (
+        cd openssl/src
+        "$CC" -DSTATIC_LEGACY -DOPENSSL_BUILDING_OPENSSL -DNDEBUG -fPIC \
+            -I. -Iinclude -Iapps/include -Iproviders/common/include \
+            -Iproviders/implementations/include \
+            -c -o "$BUILD/openssl/install/lib/legacyprov_static.o" providers/legacyprov.c
+    )
+fi
+
 echo "== libzip $LIBZIP_VERSION =="
 if [ ! -f libzip/install/lib/libzip.a ]; then
     fetch "https://libzip.org/download/libzip-${LIBZIP_VERSION}.tar.gz" libzip/src
@@ -131,6 +150,8 @@ mkdir -p native
         -DCMAKE_CXX_COMPILER="$CXX" \
         -DZLIB_PREFIX="$BUILD/zlib/install" \
         -DOPENSSL_PREFIX="$BUILD/openssl/install" \
+        -DOPENSSL_LEGACY_LIB="$BUILD/openssl/src/providers/liblegacy.a" \
+        -DOPENSSL_LEGACY_INIT_OBJ="$BUILD/openssl/install/lib/legacyprov_static.o" \
         -DLIBZIP_PREFIX="$BUILD/libzip/install" \
         -DCURL_PREFIX="$BUILD/curl/install"
     cmake --build . -j"$JOBS"

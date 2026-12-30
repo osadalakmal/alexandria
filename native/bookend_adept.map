@@ -1,0 +1,17 @@
+/*
+ * Restricts libbookend_adept.so's dynamic symbol exports to exactly its own C API
+ * (koadept_*). Without this, every public OpenSSL/curl/libzip/libgourou symbol statically
+ * linked in here (EVP_*, OSSL_PROVIDER_load, RC4_set_key, ...) would also be exported --
+ * confirmed directly that KOReader's own bundled libs/libcrypto.so.57 (a much older, non-
+ * provider-based library: no OSSL_PROVIDER_* symbols at all) already exports some of the
+ * very same low-level names (e.g. RC4_set_key). Since LuaJIT's ffi.load dlopens with global
+ * symbol visibility, two same-named-but-differently-laid-out copies of "the same" function
+ * in one process risk exactly the kind of memory corruption that was crashing KOReader on
+ * shutdown (segfault right as this plugin's native handle was torn down).
+ */
+{
+  global:
+    koadept_*;
+  local:
+    *;
+};

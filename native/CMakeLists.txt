@@ -5,15 +5,29 @@ set(CMAKE_CXX_STANDARD 14)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 
+# Hide every symbol by default (OpenSSL/curl/libzip/libgourou's own, all statically linked
+# in below) except this library's own C API -- see bookend_adept.map, applied to the final
+# target further down, for why: KOReader's own process already has its own libcrypto, and
+# generically-named C symbols (RC4_set_key, EVP_*, ...) exported from here too would risk
+# colliding with it at runtime.
+set(CMAKE_C_VISIBILITY_PRESET hidden)
+set(CMAKE_CXX_VISIBILITY_PRESET hidden)
+set(CMAKE_VISIBILITY_INLINES_HIDDEN ON)
+
 set(LIBGOUROU_DIR ${CMAKE_CURRENT_SOURCE_DIR}/third_party/libgourou)
 set(PUGIXML_DIR ${CMAKE_CURRENT_SOURCE_DIR}/third_party/pugixml)
 set(UPDFPARSER_DIR ${CMAKE_CURRENT_SOURCE_DIR}/third_party/uPDFParser)
 
-if(NOT ZLIB_PREFIX OR NOT OPENSSL_PREFIX OR NOT LIBZIP_PREFIX OR NOT CURL_PREFIX)
+if(NOT ZLIB_PREFIX OR NOT OPENSSL_PREFIX OR NOT LIBZIP_PREFIX OR NOT CURL_PREFIX
+   OR NOT OPENSSL_LEGACY_LIB OR NOT OPENSSL_LEGACY_INIT_OBJ)
     message(FATAL_ERROR
         "Pass -DZLIB_PREFIX=... -DOPENSSL_PREFIX=... -DLIBZIP_PREFIX=... -DCURL_PREFIX=..., "
-        "each a cross-built install prefix with include/ and lib/ underneath. See "
-        "build/build-kobo.sh, which cross-compiles all four before configuring this.")
+        "each a cross-built install prefix with include/ and lib/ underneath, plus "
+        "-DOPENSSL_LEGACY_LIB=.../providers/liblegacy.a and -DOPENSSL_LEGACY_INIT_OBJ=... "
+        "(see adept_shim.cpp and build/build-kobo.sh for why both are needed to statically "
+        "register the legacy provider as a builtin -- a no-shared OpenSSL build never "
+        "produces the loadable legacy.so module DRMProcessorClientImpl's constructor "
+        "otherwise hard-requires).")
 endif()
 
 add_library(pugixml STATIC ${PUGIXML_DIR}/src/pugixml.cpp)
@@ -58,10 +72,16 @@ target_link_libraries(koreader_client PUBLIC gourou)
 
 add_library(bookend_adept SHARED adept_shim.cpp)
 target_include_directories(bookend_adept PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+target_link_options(bookend_adept PRIVATE
+    "-Wl,--version-script=${CMAKE_CURRENT_SOURCE_DIR}/bookend_adept.map")
+set_target_properties(bookend_adept PROPERTIES LINK_DEPENDS
+    ${CMAKE_CURRENT_SOURCE_DIR}/bookend_adept.map)
 target_link_libraries(bookend_adept PRIVATE
     koreader_client
     ${CURL_PREFIX}/lib/libcurl.a
     ${LIBZIP_PREFIX}/lib/libzip.a
+    ${OPENSSL_LEGACY_INIT_OBJ}
+    ${OPENSSL_LEGACY_LIB}
     ${OPENSSL_PREFIX}/lib/libssl.a
     ${OPENSSL_PREFIX}/lib/libcrypto.a
     ${ZLIB_PREFIX}/lib/libz.a
