@@ -56,7 +56,12 @@ if [ ! -f openssl/install/lib/libcrypto.a ]; then
         # linux-generic32: a portable, assembly-free 32-bit target meant for exactly this
         # (a cross-compile with no OpenSSL-provided Configure entry for the specific CPU).
         # We don't need the speed of hand-tuned asm for infrequent key ops on small files.
-        ./Configure linux-generic32 no-shared no-tests no-apps no-docs \
+        #
+        # Unset CC here: OpenSSL's Configure builds the compiler name itself as
+        # "${cross-compile-prefix}gcc", so leaving our own full CC exported doubles the
+        # prefix (confirmed directly: it invoked "arm-kobo-linux-gnueabihf-arm-kobo-linux-
+        # gnueabihf-gcc", which doesn't exist).
+        CC= CXX= ./Configure linux-generic32 no-shared no-tests no-apps no-docs \
             --prefix="$BUILD/openssl/install" --cross-compile-prefix="$CROSS_PREFIX"
         make -j"$JOBS" build_libs
         make install_dev
