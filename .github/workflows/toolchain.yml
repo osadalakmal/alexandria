@@ -40,12 +40,11 @@ jobs:
       - name: Dump build logs on failure
         if: failure()
         run: |
-          build_dir=/tmp/koxtoolchain/build/kobo/.build
-          echo "== most recent config.log(s) =="
-          find "$build_dir" -name config.log -newer /tmp/koxtoolchain/gen-tc.sh 2>/dev/null \
-            -exec sh -c 'echo "--- {} ---"; tail -n 100 "{}"' \;
-          echo "== tail of build.log =="
-          tail -n 200 "$build_dir/build.log" 2>/dev/null || true
+          echo "== layout of /tmp/koxtoolchain/build =="
+          find /tmp/koxtoolchain/build -maxdepth 4 2>/dev/null
+          echo "== every build.log/config.log under /tmp/koxtoolchain =="
+          find /tmp/koxtoolchain -name 'build.log' -o -name 'config.log' 2>/dev/null \
+            | while read -r f; do echo "--- $f ---"; tail -n 150 "$f"; done
 
       - name: Package the toolchain
         run: |
