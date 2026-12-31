@@ -63,8 +63,16 @@ def handle_acsm_bytes(data):
         set_status("Sent! Check your Kobo.")
         notify("Bookend", "Sent your book to your Kobo! \U0001F4DA")
     except Exception as e:
-        set_status("Something went wrong.")
-        notify("Bookend", f"Couldn't send the book -- ask a grown-up to check Bookend. ({e})")
+        # Bookend deliberately never strips real copy protection (see koadept_fulfill's
+        # "still copy-protected" case in adept_shim.cpp) -- some library loans are
+        # genuinely DRM-encrypted and this is expected, not a bug, so it gets its own
+        # kid-friendly message instead of the generic "ask a grown-up" one.
+        if "copy-protected" in str(e):
+            set_status("This book can't be used.")
+            notify("Bookend", "This book has extra copy protection Bookend can't handle. Try a different book!")
+        else:
+            set_status("Something went wrong.")
+            notify("Bookend", f"Couldn't send the book -- ask a grown-up to check Bookend. ({e})")
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -109,20 +117,26 @@ def main():
 
     root = tk.Tk()
     root.title("Bookend")
-    root.geometry("420x220")
-    root.minsize(320, 160)
+    root.geometry("720x480")
+    root.minsize(560, 380)
 
-    frm = ttk.Frame(root, padding=16)
+    style = ttk.Style()
+    style.configure("Big.TButton", font=("", 14))
+
+    frm = ttk.Frame(root, padding=32)
     frm.pack(fill="both", expand=True)
 
-    ttk.Label(frm, text="Bookend is running.", font=("", 12, "bold")).pack(anchor="w")
-    ttk.Label(frm, text="Borrow a book in Libby and it will show up on your Kobo automatically.",
-              justify="left", wraplength=380).pack(anchor="w", pady=(4, 12))
+    ttk.Label(frm, text="\U0001F4DA", font=("", 48)).pack(anchor="center", pady=(0, 8))
+    ttk.Label(frm, text="Bookend is running!", font=("", 26, "bold")).pack(anchor="center")
+    ttk.Label(frm, text="Borrow a book in Libby and it will show up\non your Kobo all by itself.",
+              font=("", 16), justify="center").pack(anchor="center", pady=(10, 28))
 
     status_var = tk.StringVar(value="Waiting for a book...")
-    ttk.Label(frm, textvariable=status_var, foreground="#555", wraplength=380).pack(anchor="w", fill="x")
+    ttk.Label(frm, textvariable=status_var, font=("", 15), foreground="#555",
+              wraplength=620, justify="center").pack(anchor="center", fill="x")
 
-    ttk.Button(frm, text="Add a book file by hand...", command=pick_file_manually).pack(anchor="w", pady=(12, 0))
+    ttk.Button(frm, text="Add a book file by hand...", command=pick_file_manually, style="Big.TButton") \
+        .pack(anchor="center", pady=(32, 0), ipadx=12, ipady=8)
 
     root.mainloop()
 
