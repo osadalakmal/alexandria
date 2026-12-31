@@ -98,6 +98,13 @@ void koadeptCrashHandler(int sig, siginfo_t* info, void* ucontext_ptr) {
                 close(mapsFd);
             }
 
+            // The power button triggers an actual hardware power-off, not just a process
+            // restart (confirmed: a real repro via the power button left nothing at all in
+            // this file, not even up through the writes above, which should otherwise always
+            // survive a plain process crash). Force these bytes all the way to the block
+            // device now, since once power is actually cut, anything still sitting in the
+            // kernel's page cache is gone for good.
+            fsync(fd);
             close(fd);
         }
     }
