@@ -16,6 +16,7 @@
 #include <signal.h>
 #include <string>
 #include <sys/stat.h>
+#include <sys/ucontext.h>
 #include <unistd.h>
 #include <vector>
 
@@ -48,16 +49,55 @@ char g_crashLogPath[512] = {0};
 struct sigaction g_prevSegvAction;
 struct sigaction g_prevAbrtAction;
 
-void koadeptCrashHandler(int sig, siginfo_t*, void*) {
+// Async-signal-safe (no snprintf/sprintf): writes "0x" + zero-padded hex straight to fd.
+void writeHex(int fd, unsigned long v) {
+    char buf[2 + sizeof(v) * 2];
+    buf[0] = '0';
+    buf[1] = 'x';
+    for (size_t i = 0; i < sizeof(v) * 2; i++) {
+        unsigned nibble = (v >> (4 * (sizeof(v) * 2 - 1 - i))) & 0xf;
+        buf[2 + i] = (nibble < 10) ? ('0' + nibble) : ('a' + nibble - 10);
+    }
+    write(fd, buf, sizeof(buf));
+}
+
+void koadeptCrashHandler(int sig, siginfo_t* info, void* ucontext_ptr) {
     if (g_crashLogPath[0]) {
         int fd = open(g_crashLogPath, O_WRONLY | O_CREAT | O_APPEND, 0644);
         if (fd >= 0) {
             const char* header = (sig == SIGSEGV) ? "\n--- native SIGSEGV ---\n"
                                                    : "\n--- native SIGABRT ---\n";
             write(fd, header, strlen(header));
+
+#if defined(__arm__)
+            // backtrace() alone resolved to only this handler's own frame last time (likely
+            // because the fault was inside LuaJIT-generated machine code, which has no
+            // .ARM.exidx/frame-pointer chain to unwind through) -- read the actual faulting
+            // PC/LR straight from the ucontext glibc hands us instead, which doesn't depend
+            // on being able to walk the stack at all.
+            auto* uc = reinterpret_cast<ucontext_t*>(ucontext_ptr);
+            write(fd, "fault_address=", 14);
+            writeHex(fd, reinterpret_cast<unsigned long>(info->si_addr));
+            write(fd, " pc=", 4);
+            writeHex(fd, uc->uc_mcontext.arm_pc);
+            write(fd, " lr=", 4);
+            writeHex(fd, uc->uc_mcontext.arm_lr);
+            write(fd, "\n", 1);
+#endif
+
             void* frames[64];
             int n = backtrace(frames, 64);
             backtrace_symbols_fd(frames, n, fd);
+
+            write(fd, "--- /proc/self/maps ---\n", 25);
+            int mapsFd = open("/proc/self/maps", O_RDONLY);
+            if (mapsFd >= 0) {
+                char buf[4096];
+                ssize_t r;
+                while ((r = read(mapsFd, buf, sizeof(buf))) > 0) write(fd, buf, r);
+                close(mapsFd);
+            }
+
             close(fd);
         }
     }
