@@ -109,10 +109,29 @@ void koadeptCrashHandler(int sig, siginfo_t* info, void* ucontext_ptr) {
 void ensureCrashHandlerInstalled(const char* adept_dir) {
     static bool installed = [adept_dir] {
         snprintf(g_crashLogPath, sizeof(g_crashLogPath), "%s/native_crash.log", adept_dir);
+
+        // A real repro produced a 0-byte crash log twice in a row -- even once for a crash
+        // that didn't lose power, which the handler's very first write() should've survived
+        // regardless of what else went wrong. That points at the handler never reaching its
+        // first write() at all, and the classic reason for exactly that is a stack overflow:
+        // by default a signal handler runs on the same (already-exhausted) stack that
+        // faulted, so just entering the handler -- pushing its own locals -- re-faults
+        // before the body's own logic has a chance to run, and a synchronous fault signal
+        // that can't be delivered because it's already blocked/pending just kills the
+        // process outright. A dedicated alternate signal stack (sigaltstack + SA_ONSTACK)
+        // is the standard fix and is correct to use regardless of whether this crash
+        // actually is a stack overflow.
+        static char altStack[64 * 1024];
+        stack_t ss;
+        ss.ss_sp = altStack;
+        ss.ss_size = sizeof(altStack);
+        ss.ss_flags = 0;
+        sigaltstack(&ss, nullptr);
+
         struct sigaction sa;
         memset(&sa, 0, sizeof(sa));
         sa.sa_sigaction = koadeptCrashHandler;
-        sa.sa_flags = SA_SIGINFO;
+        sa.sa_flags = SA_SIGINFO | SA_ONSTACK;
         sigemptyset(&sa.sa_mask);
         sigaction(SIGSEGV, &sa, &g_prevSegvAction);
         sigaction(SIGABRT, &sa, &g_prevAbrtAction);
