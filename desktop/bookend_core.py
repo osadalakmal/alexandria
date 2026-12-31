@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
-"""Laptop-side Bookend: fulfils an ACSM ticket locally, then sends the EPUB to a Kobo
-running KOReader's LocalSend receiver (over WiFi, no cable).
+"""Laptop-side Bookend backend: fulfils an ACSM ticket locally, then sends the EPUB to a
+Kobo running KOReader's LocalSend receiver (over WiFi, no cable). No UI lives here --
+see bookend_service.py for the actual app.
 
 The actual ADEPT protocol work (signing, nonces, XML envelopes, crypto) happens in
 libbookend_adept.so -- the same native code the on-device KOReader plugin uses (see
@@ -14,9 +15,7 @@ import ctypes
 import os
 import socket
 import threading
-import tkinter as tk
 import uuid
-from tkinter import filedialog, messagebox, ttk
 
 import requests
 import urllib3
@@ -161,6 +160,40 @@ class AdeptClient:
             raise RuntimeError(self._last_error())
 
 
+def fulfill_acsm(acsm_path, output_path, credentials=None, log=None):
+    """credentials, if given, is an (adobe_id, password) pair; otherwise signs in
+    anonymously, which is enough for most library distributors. log, if given, is
+    called with short progress strings."""
+    def say(msg):
+        if log:
+            log(msg)
+
+    client = AdeptClient()
+    try:
+        if not client.is_activated():
+            # Adobe's own protocol requires an explicit sign-in before activation even
+            # for "no real account" use -- it's what actually generates and registers
+            # the device's RSA keypair with Adobe (confirmed directly in libgourou's
+            # buildSignInRequest: adobeID == "anonymous" is itself a real, intended
+            # sign-in method, not a way to skip signing in). Skipping straight to
+            # activate_device() leaves the user's PKCS12 empty, which fails deep in
+            # OpenSSL (d2i_PKCS12 on an empty buffer -- "asn1 encoding routines::wrong
+            # tag") rather than with a clear error.
+            if credentials:
+                say("Signing in with Adobe ID...")
+                client.sign_in(*credentials)
+            else:
+                say("Signing in anonymously...")
+                client.sign_in("anonymous", "")
+            say("Activating device...")
+            client.activate_device()
+
+        say("Fulfilling the loan ticket...")
+        client.fulfill(acsm_path, output_path)
+    finally:
+        client.close()
+
+
 # ─── LocalSend v2 sender (https://github.com/localsend/protocol) ───
 
 def _local_ipv4():
@@ -257,140 +290,40 @@ def localsend_send(host, file_path, port=LOCALSEND_PORT, mime_type="application/
         raise RuntimeError(f"Upload failed with HTTP {upload_r.status_code}.")
 
 
-# ─── GUI ───
+# ─── Remembering which address on the network was the Kobo last time ───
 
-class App:
-    def __init__(self, root):
-        self.root = root
-        root.title("Bookend")
-        root.geometry("560x420")
-
-        pad = {"padx": 8, "pady": 6}
-
-        frm = ttk.Frame(root)
-        frm.pack(fill="x", **pad)
-        ttk.Label(frm, text="ACSM file:").grid(row=0, column=0, sticky="w")
-        self.acsm_path = tk.StringVar()
-        ttk.Entry(frm, textvariable=self.acsm_path, width=50).grid(row=0, column=1, sticky="we")
-        ttk.Button(frm, text="Browse...", command=self._browse).grid(row=0, column=2)
-        frm.columnconfigure(1, weight=1)
-
-        adobe_frm = ttk.LabelFrame(root, text="Adobe ID (optional -- most libraries allow anonymous activation)")
-        adobe_frm.pack(fill="x", **pad)
-        ttk.Label(adobe_frm, text="Email:").grid(row=0, column=0, sticky="w")
-        self.adobe_id = tk.StringVar()
-        ttk.Entry(adobe_frm, textvariable=self.adobe_id, width=40).grid(row=0, column=1, sticky="we")
-        ttk.Label(adobe_frm, text="Password:").grid(row=1, column=0, sticky="w")
-        self.adobe_password = tk.StringVar()
-        ttk.Entry(adobe_frm, textvariable=self.adobe_password, show="*", width=40).grid(row=1, column=1, sticky="we")
-        adobe_frm.columnconfigure(1, weight=1)
-
-        kobo_frm = ttk.LabelFrame(root, text="Kobo (LocalSend receiver)")
-        kobo_frm.pack(fill="x", **pad)
-        ttk.Label(kobo_frm, text="IP address:").grid(row=0, column=0, sticky="w")
-        self.kobo_ip = tk.StringVar()
-        ttk.Entry(kobo_frm, textvariable=self.kobo_ip, width=20).grid(row=0, column=1, sticky="w")
-        ttk.Button(kobo_frm, text="Scan network", command=self._scan).grid(row=0, column=2)
-        self.scan_status = tk.StringVar(value="")
-        ttk.Label(kobo_frm, textvariable=self.scan_status).grid(row=1, column=0, columnspan=3, sticky="w")
-
-        self.send_button = ttk.Button(root, text="Fulfil && Send to Kobo", command=self._run)
-        self.send_button.pack(**pad)
-
-        self.log = tk.Text(root, height=10, state="disabled")
-        self.log.pack(fill="both", expand=True, **pad)
-
-    def _browse(self):
-        path = filedialog.askopenfilename(filetypes=[("ACSM ticket", "*.acsm"), ("All files", "*.*")])
-        if path:
-            self.acsm_path.set(path)
-
-    def _append_log(self, text):
-        self.log.configure(state="normal")
-        self.log.insert("end", text + "\n")
-        self.log.see("end")
-        self.log.configure(state="disabled")
-
-    def _scan(self):
-        self.scan_status.set("Scanning local network...")
-
-        def work():
-            found = localsend_scan()
-            def done():
-                if not found:
-                    self.scan_status.set("No LocalSend receiver found on this network.")
-                else:
-                    alias, host = found[0]
-                    self.kobo_ip.set(host)
-                    self.scan_status.set(f"Found: {alias} ({host})" + (f" (+{len(found) - 1} more)" if len(found) > 1 else ""))
-            self.root.after(0, done)
-
-        threading.Thread(target=work, daemon=True).start()
-
-    def _run(self):
-        acsm = self.acsm_path.get().strip()
-        host = self.kobo_ip.get().strip()
-        if not acsm:
-            messagebox.showerror("Bookend", "Choose an ACSM file first.")
-            return
-        if not host:
-            messagebox.showerror("Bookend", "Enter the Kobo's IP address, or scan the network.")
-            return
-
-        self.send_button.configure(state="disabled")
-        self._append_log(f"Starting: {os.path.basename(acsm)} -> {host}")
-
-        def work():
-            try:
-                client = AdeptClient()
-                try:
-                    adobe_id = self.adobe_id.get().strip()
-                    adobe_password = self.adobe_password.get().strip()
-                    if not client.is_activated():
-                        # Adobe's own protocol requires an explicit sign-in before
-                        # activation even for "no real account" use -- it's what actually
-                        # generates and registers the device's RSA keypair with Adobe
-                        # (confirmed directly in libgourou's buildSignInRequest: adobeID
-                        # == "anonymous" is itself a real, intended sign-in method, not a
-                        # way to skip signing in). Skipping straight to activate_device()
-                        # leaves the user's PKCS12 empty, which fails deep in OpenSSL
-                        # (d2i_PKCS12 on an empty buffer -- "asn1 encoding routines::wrong
-                        # tag") rather than with a clear error.
-                        if adobe_id and adobe_password:
-                            self._log_from_thread("Signing in with Adobe ID...")
-                            client.sign_in(adobe_id, adobe_password)
-                        else:
-                            self._log_from_thread("Signing in anonymously...")
-                            client.sign_in("anonymous", "")
-                        self._log_from_thread("Activating device...")
-                        client.activate_device()
-
-                    out_path = os.path.splitext(acsm)[0] + ".epub"
-                    self._log_from_thread("Fulfilling ACSM ticket...")
-                    client.fulfill(acsm, out_path)
-                    self._log_from_thread(f"Downloaded: {out_path}")
-                finally:
-                    client.close()
-
-                self._log_from_thread(f"Sending to {host} via LocalSend...")
-                localsend_send(host, out_path)
-                self._log_from_thread("Sent. Check your Kobo's library.")
-            except Exception as e:
-                self._log_from_thread(f"Error: {e}")
-            finally:
-                self.root.after(0, lambda: self.send_button.configure(state="normal"))
-
-        threading.Thread(target=work, daemon=True).start()
-
-    def _log_from_thread(self, text):
-        self.root.after(0, lambda: self._append_log(text))
+KOBO_IP_PATH = os.path.join(ADEPT_DIR, "kobo_ip.txt")
 
 
-def main():
-    root = tk.Tk()
-    App(root)
-    root.mainloop()
+def load_cached_kobo_ip():
+    if os.path.exists(KOBO_IP_PATH):
+        with open(KOBO_IP_PATH) as f:
+            return f.read().strip() or None
+    return None
 
 
-if __name__ == "__main__":
-    main()
+def save_cached_kobo_ip(host):
+    os.makedirs(ADEPT_DIR, exist_ok=True)
+    with open(KOBO_IP_PATH, "w") as f:
+        f.write(host)
+
+
+def find_kobo(log=None):
+    """Tries the last-known address first (fast path, the common case), then falls
+    back to scanning the network. Returns the host to use, or None if none was found."""
+    def say(msg):
+        if log:
+            log(msg)
+
+    cached = load_cached_kobo_ip()
+    if cached and localsend_probe(cached):
+        return cached
+
+    say("Looking for your Kobo on the network...")
+    found = localsend_scan()
+    if not found:
+        return None
+    _alias, host = found[0]
+    save_cached_kobo_ip(host)
+    return host
+
