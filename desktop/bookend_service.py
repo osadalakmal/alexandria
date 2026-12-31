@@ -90,7 +90,11 @@ def run_server():
 
 
 def pick_file_manually():
-    path = filedialog.askopenfilename(filetypes=[("Loan ticket", "*.acsm"), ("All files", "*.*")])
+    downloads_dir = os.path.join(os.path.expanduser("~"), "Downloads")
+    path = filedialog.askopenfilename(
+        filetypes=[("Loan ticket", "*.acsm"), ("All files", "*.*")],
+        initialdir=downloads_dir if os.path.isdir(downloads_dir) else os.path.expanduser("~"),
+    )
     if not path:
         return
     with open(path, "rb") as f:
@@ -105,18 +109,18 @@ def main():
 
     root = tk.Tk()
     root.title("Bookend")
-    root.geometry("320x160")
-    root.resizable(False, False)
+    root.geometry("420x220")
+    root.minsize(320, 160)
 
     frm = ttk.Frame(root, padding=16)
     frm.pack(fill="both", expand=True)
 
-    ttk.Label(frm, text="Bookend is running.", font=("", 11, "bold")).pack(anchor="w")
-    ttk.Label(frm, text="Borrow a book in Libby and it will\nshow up on your Kobo automatically.",
-              justify="left").pack(anchor="w", pady=(4, 12))
+    ttk.Label(frm, text="Bookend is running.", font=("", 12, "bold")).pack(anchor="w")
+    ttk.Label(frm, text="Borrow a book in Libby and it will show up on your Kobo automatically.",
+              justify="left", wraplength=380).pack(anchor="w", pady=(4, 12))
 
     status_var = tk.StringVar(value="Waiting for a book...")
-    ttk.Label(frm, textvariable=status_var, foreground="#555").pack(anchor="w")
+    ttk.Label(frm, textvariable=status_var, foreground="#555", wraplength=380).pack(anchor="w", fill="x")
 
     ttk.Button(frm, text="Add a book file by hand...", command=pick_file_manually).pack(anchor="w", pady=(12, 0))
 
