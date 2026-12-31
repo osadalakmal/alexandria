@@ -10,8 +10,13 @@
 #include <openssl/provider.h>
 
 #include <cstdio>
+#include <cstring>
+#include <execinfo.h>
+#include <fcntl.h>
+#include <signal.h>
 #include <string>
 #include <sys/stat.h>
+#include <unistd.h>
 #include <vector>
 
 // Not in any public OpenSSL header (OpenSSL's own test suite declares it the same way --
@@ -31,6 +36,49 @@ void ensureLegacyProviderRegistered() {
     static bool registered = (OSSL_PROVIDER_add_builtin(nullptr, "legacy",
                                                           ossl_legacy_provider_init) != 0);
     (void)registered;
+}
+
+// Diagnostic only: a real on-device segfault happens reliably in the widget-close cascade,
+// but KOReader's own crash screen only shows its recent debug log, not a native stack trace,
+// and there's no gdb available on-device. This writes one straight from the signal handler
+// (so only async-signal-safe calls: open/write/close, backtrace_symbols_fd, no std::string/
+// std::cout) to a fixed path next to this library, then restores whatever handler was
+// already installed (KOReader's own crash screen still needs to run) and re-raises.
+char g_crashLogPath[512] = {0};
+struct sigaction g_prevSegvAction;
+struct sigaction g_prevAbrtAction;
+
+void koadeptCrashHandler(int sig, siginfo_t*, void*) {
+    if (g_crashLogPath[0]) {
+        int fd = open(g_crashLogPath, O_WRONLY | O_CREAT | O_APPEND, 0644);
+        if (fd >= 0) {
+            const char* header = (sig == SIGSEGV) ? "\n--- native SIGSEGV ---\n"
+                                                   : "\n--- native SIGABRT ---\n";
+            write(fd, header, strlen(header));
+            void* frames[64];
+            int n = backtrace(frames, 64);
+            backtrace_symbols_fd(frames, n, fd);
+            close(fd);
+        }
+    }
+    struct sigaction* prev = (sig == SIGSEGV) ? &g_prevSegvAction : &g_prevAbrtAction;
+    sigaction(sig, prev, nullptr);
+    raise(sig);
+}
+
+void ensureCrashHandlerInstalled(const char* adept_dir) {
+    static bool installed = [adept_dir] {
+        snprintf(g_crashLogPath, sizeof(g_crashLogPath), "%s/native_crash.log", adept_dir);
+        struct sigaction sa;
+        memset(&sa, 0, sizeof(sa));
+        sa.sa_sigaction = koadeptCrashHandler;
+        sa.sa_flags = SA_SIGINFO;
+        sigemptyset(&sa.sa_mask);
+        sigaction(SIGSEGV, &sa, &g_prevSegvAction);
+        sigaction(SIGABRT, &sa, &g_prevAbrtAction);
+        return true;
+    }();
+    (void)installed;
 }
 
 struct Handle {
@@ -84,6 +132,7 @@ KOADEPT_API void koadept_set_http_callback(KoadeptHttpFn fn) { KoreaderDRMClient
 KOADEPT_API void* koadept_create(const char* adept_dir) {
     mkdir(adept_dir, 0700); // Ignore failure: likely just "already exists".
     ensureLegacyProviderRegistered();
+    ensureCrashHandlerInstalled(adept_dir);
 
     auto* client = new KoreaderDRMClient();
     try {
