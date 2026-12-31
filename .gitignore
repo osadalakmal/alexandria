@@ -1,3 +1,6 @@
 native/build/
 build/out/
+build/out-desktop/
+desktop/adept_state/
+__pycache__/
 .DS_Store

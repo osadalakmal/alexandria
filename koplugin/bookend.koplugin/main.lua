@@ -163,8 +163,19 @@ function Bookend:openFile(file)
     if not file then return end
 
     if adept_lib.koadept_is_activated(self.adept_handle) == 0 then
-        -- Anonymous activation (no real Adobe ID): what most library distributors allow.
-        -- Use the "Bookend: Adobe ID" menu entry first if yours needs a real sign-in.
+        -- Adobe's own protocol requires an explicit sign-in before activation even for
+        -- "no real account" use -- it's what actually generates and registers the
+        -- device's RSA keypair with Adobe (confirmed directly in libgourou's
+        -- buildSignInRequest: adobeID == "anonymous" is itself a real, intended sign-in
+        -- method, not a way to skip signing in). Skipping straight to
+        -- koadept_activate_device() leaves the user's PKCS12 empty, which fails deep in
+        -- OpenSSL ("asn1 encoding routines::wrong tag") rather than with a clear error --
+        -- confirmed directly against Adobe's real activation server.
+        -- Use the "Bookend: Adobe ID" menu entry first if your library needs a real sign-in.
+        if adept_lib.koadept_sign_in(self.adept_handle, "anonymous", "") ~= 0 then
+            self:showMessage(_("Could not sign in: ") .. ffi.string(adept_lib.koadept_last_error(self.adept_handle)))
+            return
+        end
         if adept_lib.koadept_activate_device(self.adept_handle) ~= 0 then
             self:showMessage(_("Could not activate: ") .. ffi.string(adept_lib.koadept_last_error(self.adept_handle)))
             return

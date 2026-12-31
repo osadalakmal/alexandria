@@ -20,6 +20,7 @@
 #include <unistd.h>
 #include <vector>
 
+#ifndef KOADEPT_HOST_BUILD
 // Not in any public OpenSSL header (OpenSSL's own test suite declares it the same way --
 // see test/endecode_test.c) because the legacy provider is normally a separate loadable
 // module (legacy.so), not something an application links directly. We do link it directly
@@ -29,15 +30,23 @@
 // gourou::Exception 0x500e otherwise. Confirmed directly: it crashed exactly this way on a
 // real Kobo, looking for legacy.so at the build machine's own path. Registering it as a
 // builtin here makes OSSL_PROVIDER_load(NULL, "legacy") find it without any dlopen at all.
+//
+// None of this applies to a KOADEPT_HOST_BUILD (see native/CMakeLists.txt): a normal desktop
+// OpenSSL install is shared and ships a real, loadable legacy.so (confirmed on this machine
+// at /usr/lib/x86_64-linux-gnu/ossl-modules/legacy.so), so the constructor's own
+// OSSL_PROVIDER_load(NULL, "legacy") just works via plain dlopen.
 extern "C" OSSL_provider_init_fn ossl_legacy_provider_init;
+#endif
 
 namespace {
 
+#ifndef KOADEPT_HOST_BUILD
 void ensureLegacyProviderRegistered() {
     static bool registered = (OSSL_PROVIDER_add_builtin(nullptr, "legacy",
                                                           ossl_legacy_provider_init) != 0);
     (void)registered;
 }
+#endif
 
 // Diagnostic only: a real on-device segfault happens reliably in the widget-close cascade,
 // but KOReader's own crash screen only shows its recent debug log, not a native stack trace,
@@ -197,7 +206,9 @@ KOADEPT_API void koadept_set_http_callback(KoadeptHttpFn fn) { KoreaderDRMClient
 
 KOADEPT_API void* koadept_create(const char* adept_dir) {
     mkdir(adept_dir, 0700); // Ignore failure: likely just "already exists".
+#ifndef KOADEPT_HOST_BUILD
     ensureLegacyProviderRegistered();
+#endif
     ensureCrashHandlerInstalled(adept_dir);
 
     auto* client = new KoreaderDRMClient();
