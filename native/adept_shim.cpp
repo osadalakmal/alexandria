@@ -101,8 +101,17 @@ KOADEPT_API void* koadept_create(const char* adept_dir) {
 
 KOADEPT_API void koadept_destroy(void* handle) {
     Handle* h = asHandle(handle);
-    delete h->processor;
-    delete h->client;
+    delete h->processor; // Only touches device/user, confirmed never the client.
+
+    // Deliberately leak h->client (and so never run ~DRMProcessorClientImpl, reused
+    // reference code -- see koreader_client.h). Its destructor unconditionally calls
+    // OSSL_PROVIDER_unload() on the legacy provider we registered as an OpenSSL builtin
+    // (see ensureLegacyProviderRegistered() above); on the real device that unload crashed
+    // KOReader with a segfault on every widget-close/USBMS/reboot, confirmed via its own
+    // crash.log reliably stopping right after "AutoSuspend: onCloseWidget". The legacy
+    // provider is a single process-wide registration anyway (guarded by a static bool), and
+    // this handle is a once-per-process singleton created at plugin init, so leaking it for
+    // the rest of the process's life is harmless.
     delete h;
 }
 
